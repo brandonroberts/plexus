@@ -9,7 +9,7 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     env:
-      BLOOD_VERSION: "0.0.23"
+      NITROX_BLOOD_VERSION: "0.0.23"
     steps:
       - uses: actions/checkout@v4
 
@@ -18,10 +18,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
+      - name: Install Blood ${{ env.NITROX_BLOOD_VERSION }}
         run: |
           set -euo pipefail
-          ver="${BLOOD_VERSION}"
+          ver="${NITROX_BLOOD_VERSION}"
           archive="blood-${ver}-linux-x86_64.tar.gz"
           base="https://github.com/anomalyco/blood/releases/download/v${ver}"
           tmp=$(mktemp -d)
