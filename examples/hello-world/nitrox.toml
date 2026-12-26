@@ -1,0 +1,10 @@
+name = "hello-world"
+compatibility_date = "2026-12-23"
+preset = "standard"
+
+[server]
+host = "127.0.0.1"
+port = 3000
+
+[prerender]
+routes = ["/"]

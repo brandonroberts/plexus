@@ -1,0 +1,74 @@
+namespace example.cache
+
+/// Demonstrates Nitrox SWR response caching with single-flight coalescing & negative backoff.
+pub fn fetch_feed_cached(
+    mut cache: nitrox.cache.ResponseCache,
+    now_ns: u64,
+    upstream_version: u64,
+) -> (str, nitrox.types.Response) {
+    let key = "GET:/api/feed"
+    match cache.check_status(key, now_ns) {
+        .Fresh => {
+            let resp = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            ("HIT", resp)
+        }
+        .StaleRevalidate => {
+            let stale = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            // Single-flight background refresh: only 1 caller triggers upstream fetch
+            if cache.try_begin_load(key) {
+                let fresh = nitrox.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
+                cache.put_response(key, fresh, now_ns)
+            }
+            ("STALE", stale)
+        }
+        .NegativeBackoff => ("BACKOFF", nitrox.types.Response.error_json(503u16, "Upstream cooling down"))
+        .Miss => {
+            let _ = cache.try_begin_load(key)
+            let resp = nitrox.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
+            cache.put_response(key, resp, now_ns)
+            let stored = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            ("MISS", stored)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let key = try { std.crypto.SipKey.random()? } catch {
+        _ => std.crypto.SipKey.from_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8])
+    }
+    let policy = nitrox.cache.CachePolicy {
+        max_entries: 128
+        ttl_ns: 30_000_000_000
+        stale_ns: 120_000_000_000
+        retry_backoff_ns: 5_000_000_000
+    }
+    let cache = nitrox.cache.ResponseCache.new(policy, key)
+
+    let (s1, r1) = fetch_feed_cached(mut cache, 0, 1)
+    let (s2, r2) = fetch_feed_cached(mut cache, 10_000_000_000, 2)
+    let (s3, r3) = fetch_feed_cached(mut cache, 40_000_000_000, 2)
+    let (s4, r4) = fetch_feed_cached(mut cache, 41_000_000_000, 3)
+
+    std.sys.Stdio.write_out("1. $s1 -> ${r1.body_text()?}\n")?
+    std.sys.Stdio.write_out("2. $s2 -> ${r2.body_text()?}\n")?
+    std.sys.Stdio.write_out("3. $s3 -> ${r3.body_text()?}\n")?
+    std.sys.Stdio.write_out("4. $s4 -> ${r4.body_text()?}\n")?
+}
+
+test "cached-handler example serves MISS -> HIT -> STALE -> refreshed HIT" {
+    let key = std.crypto.SipKey.from_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8])
+    let policy = nitrox.cache.CachePolicy { max_entries: 16, ttl_ns: 30, stale_ns: 120, retry_backoff_ns: 5 }
+    let cache = nitrox.cache.ResponseCache.new(policy, key)
+
+    let (s1, r1) = fetch_feed_cached(mut cache, 0, 1)
+    assert s1 == "MISS" && r1.body_text()? == "{\"feed\":\"v1\"}"
+
+    let (s2, r2) = fetch_feed_cached(mut cache, 10, 2)
+    assert s2 == "HIT" && r2.body_text()? == "{\"feed\":\"v1\"}"
+
+    let (s3, r3) = fetch_feed_cached(mut cache, 40, 2)
+    assert s3 == "STALE" && r3.body_text()? == "{\"feed\":\"v1\"}"
+
+    let (s4, r4) = fetch_feed_cached(mut cache, 41, 3)
+    assert s4 == "HIT" && r4.body_text()? == "{\"feed\":\"v2\"}"
+}

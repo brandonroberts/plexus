@@ -1,4 +1,7 @@
 .blood/
+.nitrox/
+.output/
+.data/
 out/
 dist/
 *.exe

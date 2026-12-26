@@ -4,5 +4,10 @@ Workspace {
         "pkg/*",
         "apps/*",
         "spikes/*",
+        "examples/cached-handler",
+        "examples/kv-and-database",
+        "examples/runtime-config",
+        "examples/tasks-and-cron",
+        "examples/tracing-and-ssr",
     ]
 }

@@ -1,0 +1,7 @@
+name = "cached-handler-example"
+compatibility_date = "2026-12-23"
+
+[route_rules."/api/feed"]
+cache_max_age = 30
+swr = true
+stale_max_age = 120

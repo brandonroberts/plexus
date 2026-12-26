@@ -1,0 +1,11 @@
+Package {
+    name: "example_kv_db"
+    entry: "example.kv_db.main"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_kv", caps: [.Fs, .Net] },
+        Dep { name: "nitrox_db", caps: [.Fs, .Net, .Clock, .Random] },
+    ]
+    caps: [.Fs, .Net, .Clock, .Random, .Stdio]
+    test_caps: [.Fs, .Net, .Clock, .Random, .Stdio]
+}

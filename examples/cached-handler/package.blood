@@ -1,0 +1,10 @@
+Package {
+    name: "example_cached_handler"
+    entry: "example.cache.main"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_cache", caps: [.Clock, .Fs, .Net] },
+    ]
+    caps: [.Clock, .Fs, .Net, .Stdio, .Random]
+    test_caps: [.Clock, .Fs, .Net, .Stdio, .Random]
+}

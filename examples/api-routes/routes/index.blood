@@ -1,0 +1,5 @@
+namespace api_demo.routes.index
+
+pub fn handle() -> str {
+    "<!doctype html><html><body><h1>Nitrox API Routes</h1><p>Try <a href=\"/api/health\">/api/health</a> or <a href=\"/_openapi.json\">/_openapi.json</a></p></body></html>"
+}

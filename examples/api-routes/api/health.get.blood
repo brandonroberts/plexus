@@ -1,0 +1,5 @@
+namespace api_demo.api.health
+
+pub fn handle() -> str {
+    "{\"ok\":true,\"service\":\"api-routes-demo\"}"
+}

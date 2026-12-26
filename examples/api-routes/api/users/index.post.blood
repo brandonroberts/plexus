@@ -1,0 +1,5 @@
+namespace api_demo.api.users_create
+
+pub fn handle() -> str {
+    "{\"created\":true}"
+}

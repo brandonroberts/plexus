@@ -1,0 +1,5 @@
+namespace cf_edge.api.hello
+
+pub fn handle(name: str) -> str {
+    "{\"greeting\":\"Hello $name from Blood WASM!\"}"
+}

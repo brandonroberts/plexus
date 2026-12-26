@@ -1,0 +1,13 @@
+name = "kv-and-database-example"
+compatibility_date = "2026-12-23"
+
+[kv.cache]
+driver = "fs"
+base_path = ".data/kv-cache"
+
+[kv.sessions]
+driver = "memory"
+
+[database.default]
+connector = "sqlite"
+path = ".data/app.sqlite3"

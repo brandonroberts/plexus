@@ -1,0 +1,5 @@
+namespace api_demo.api.users_list
+
+pub fn handle() -> str {
+    "[{\"id\":1,\"name\":\"Ada\"},{\"id\":2,\"name\":\"Grace\"}]"
+}

@@ -1,0 +1,5 @@
+namespace api_demo.api.user_by_id
+
+pub fn handle(id: str) -> str {
+    "{\"id\":\"$id\",\"engine\":\"nitrox\"}"
+}

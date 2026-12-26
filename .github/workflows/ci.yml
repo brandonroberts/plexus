@@ -44,3 +44,6 @@ jobs:
 
       - name: Run full Phase 7 security audit, model checks, build & live HTTP/WASM parity suite
         run: ./scripts/verify-phase7.sh
+
+      - name: Verify all 8 Nitrox usage examples
+        run: ./examples/verify-examples.sh

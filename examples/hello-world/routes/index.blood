@@ -1,0 +1,5 @@
+namespace hello.routes.index
+
+pub fn handle() -> str {
+    "<h1>Hello from Nitrox!</h1>"
+}

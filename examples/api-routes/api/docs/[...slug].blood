@@ -1,0 +1,5 @@
+namespace api_demo.api.docs_catchall
+
+pub fn handle(slug: str) -> str {
+    "{\"docs_slug\":\"$slug\"}"
+}

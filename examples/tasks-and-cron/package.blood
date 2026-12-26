@@ -1,0 +1,10 @@
+Package {
+    name: "example_tasks_cron"
+    entry: "example.tasks.main"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_task", caps: [.Clock] },
+    ]
+    caps: [.Clock, .Stdio]
+    test_caps: [.Clock, .Stdio]
+}

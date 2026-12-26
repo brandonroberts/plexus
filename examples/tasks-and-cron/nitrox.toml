@@ -1,0 +1,6 @@
+name = "tasks-and-cron-example"
+compatibility_date = "2026-12-23"
+
+[scheduled_tasks]
+"*/15 * * * *" = ["cache:warm"]
+"0 3 * * *" = ["db:migrate"]

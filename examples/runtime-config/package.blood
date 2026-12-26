@@ -1,0 +1,10 @@
+Package {
+    name: "example_runtime_config"
+    entry: "example.runtime_config.main"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_config", caps: [.Fs, .Env] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+    test_caps: [.Fs, .Env, .Stdio]
+}

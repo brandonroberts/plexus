@@ -27,12 +27,14 @@ Universal server framework rewritten in [Blood](https://blood-lang.org) (`v0.0.2
 - `pkg/nitrox_prerender` — Loopback crawler, HTML link extraction, ignore patterns, atomic gzipped outputs
 - `pkg/nitrox_presets` — All 28 deployment presets, WASM Edge Fetch ABI shim, and SSR Service Bridge
 - `apps/nitrox` — 10-command native CLI (`create`, `dev`, `approve`, `build`, `serve`, `preview`, `fetch`, `task`, `deploy`, `docs`)
+- [`examples/`](examples/README.md) — 8 runnable common usage examples (`hello-world`, `api-routes`, `cloudflare-wasm`, `cached-handler`, `kv-and-database`, `runtime-config`, `tasks-and-cron`, `tracing-and-ssr`)
 
 ## Verify Everything
 
 ```sh
 ./spikes/verify-all.sh
 ./scripts/verify-phase7.sh
+./examples/verify-examples.sh
 ```
 
-See [`docs/plan.md`](docs/plan.md), [`docs/migration.md`](docs/migration.md), and [`docs/benchmarks.md`](docs/benchmarks.md).
+See [`docs/plan.md`](docs/plan.md), [`docs/migration.md`](docs/migration.md), [`docs/benchmarks.md`](docs/benchmarks.md), and [`examples/README.md`](examples/README.md).

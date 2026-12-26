@@ -1,0 +1,25 @@
+namespace example.tasks
+
+/// Demonstrates cron schedule matching, task deduplication, and graceful shutdown drain.
+pub fn run_demo() -> str fails { nitrox.task.TaskError } {
+    let cron = nitrox.task.CronExpr.parse("*/15 * * * *")?
+    let due = cron.matches(30u8, 12u8, 26u8, 12u8, 6u8)
+    let runner = nitrox.task.TaskRunner.new(["cache:warm", "db:migrate"])
+    let first = runner.begin_run("cache:warm")?
+    let dup = runner.begin_run("cache:warm")?
+    runner.begin_shutdown()
+    let exit_before = runner.can_exit()
+    runner.finish_run("cache:warm")
+    let exit_after = runner.can_exit()
+    "due=$due first=$first dup=$dup exit_before=$exit_before exit_after=$exit_after"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, nitrox.task.TaskError } {
+    let summary = run_demo()?
+    std.sys.Stdio.write_out("$summary\n")?
+}
+
+test "tasks-and-cron example matches schedule, deduplicates, and drains on shutdown" {
+    let out = run_demo()?
+    assert out == "due=true first=StartOutcome.Started dup=StartOutcome.DeduplicatedInFlight exit_before=false exit_after=true"
+}

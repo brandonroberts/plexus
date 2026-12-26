@@ -1,0 +1,16 @@
+name = "cloudflare-wasm-edge"
+compatibility_date = "2026-12-23"
+preset = "cloudflare"
+
+[route_rules."/api/**"]
+cors = true
+cache_max_age = 60
+swr = true
+
+[route_rules."/old-docs/**"]
+redirect = "/docs"
+redirect_status = 301
+
+[prerender]
+crawl_links = true
+routes = ["/"]
