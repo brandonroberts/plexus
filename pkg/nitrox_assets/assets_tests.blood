@@ -1,0 +1,67 @@
+namespace nitrox.assets
+
+test "gzip_compress produces valid RFC 1952 stream decodable by std.compress.gzip.Decoder" {
+    let sample = "Hello Nitrox! Hello Nitrox! Hello Nitrox! Compressed static asset payload 1234567890."
+    let src = std.bytes.of_str(sample)
+    let gz = gzip_compress(src.view_of())
+    assert gz.len() >= 18
+    assert gz[0] == 0x1fu8 && gz[1] == 0x8bu8 && gz[2] == 0x08u8
+
+    let dec = std.compress.gzip.Decoder.new()
+    let out: Vec<u8> = []
+    let _ = dec.push_bounded(gz.view_of(), 4096, mut out)?
+    let _ = dec.finish(mut out)?
+    let roundtrip = std.text.from_utf8(out)?
+    assert roundtrip == sample
+}
+
+test "serve_static handles ETag 304, Range 206, 416, precompressed .gz, and blocks traversal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pub")?
+        std.sys.write_text("/pub/hello.txt", "0123456789abcdef")?
+        let gz_bytes = gzip_compress(std.bytes.of_str("0123456789abcdef").view_of())
+        std.sys.Fs.write("/pub/hello.txt.gz", gz_bytes)?
+
+        // Traversal blocked
+        assert sanitize_public_path("/../etc/passwd") == .None
+        assert sanitize_public_path("/%2e%2e/secret") == .None
+
+        // Normal 200 + ETag
+        let r1 = serve_static(nitrox.types.Request.get("/hello.txt"), "/pub")?
+        let .Some(resp1) = r1 else { assert false; return }
+        assert resp1.status == 200u16
+        assert resp1.body_text()? == "0123456789abcdef"
+        let etag = resp1.header("etag") ?? ""
+        assert !etag.is_empty()
+
+        // 304 Not Modified via If-None-Match
+        let req_304 = nitrox.types.Request.new(
+            .Get, "/hello.txt", "",
+            move [nitrox.types.Header.new("If-None-Match", etag)],
+            move [],
+        )
+        let .Some(resp_304) = serve_static(req_304, "/pub")? else { assert false; return }
+        assert resp_304.status == 304u16
+
+        // 206 Partial Content via Range
+        let req_rng = nitrox.types.Request.new(
+            .Get, "/hello.txt", "",
+            move [nitrox.types.Header.new("Range", "bytes=4-7")],
+            move [],
+        )
+        let .Some(resp_rng) = serve_static(req_rng, "/pub")? else { assert false; return }
+        assert resp_rng.status == 206u16
+        assert resp_rng.body_text()? == "4567"
+        assert resp_rng.header("content-range") == .Some("bytes 4-7/16")
+
+        // Precompressed gzip negotiation
+        let req_gz = nitrox.types.Request.new(
+            .Get, "/hello.txt", "",
+            move [nitrox.types.Header.new("Accept-Encoding", "gzip, deflate")],
+            move [],
+        )
+        let .Some(resp_gz) = serve_static(req_gz, "/pub")? else { assert false; return }
+        assert resp_gz.status == 200u16
+        assert resp_gz.header("content-encoding") == .Some("gzip")
+    }
+}

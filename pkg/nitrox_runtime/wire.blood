@@ -1,0 +1,212 @@
+namespace nitrox.runtime
+
+@derive(Copy, Eq, Show)
+pub enum WireError {
+    MalformedRequest
+    MalformedResponse
+    BodyTooLarge
+    Incomplete
+}
+
+fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len < 4 { return .None }
+    for i in 0..(buf.len - 3) {
+        if buf[i] == 13u8 && buf[i + 1] == 10u8 && buf[i + 2] == 13u8 && buf[i + 3] == 10u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parses an HTTP/1.1 request wire buffer enforcing `max_body_bytes` (returns `WireError.BodyTooLarge` -> 413).
+pub fn parse_http_request(raw: [u8], max_body_bytes: u64) -> nitrox.types.Request fails { WireError } {
+    let .Some(head_end) = find_header_end(raw) else { fail .Incomplete }
+    let head_str = try { std.text.from_utf8_slice(raw[0..head_end])? } catch { _ => fail .MalformedRequest }
+    let lines = head_str.split("\r\n")
+    if lines.is_empty() { fail .MalformedRequest }
+
+    let req_line = lines[0].split(" ")
+    if req_line.len() < 2 { fail .MalformedRequest }
+    let method = try { nitrox.types.HttpMethod.parse(req_line[0])? } catch { _ => fail .MalformedRequest }
+    let raw_target = req_line[1].clone()
+    let path = raw_target.clone()
+    let query = ""
+    let q_idx = try { raw_target.find("?")? } catch { _ => raw_target.len() }
+    if q_idx < raw_target.len() {
+        let pv: view str = raw_target[0..q_idx]
+        let qv: view str = raw_target[(q_idx + 1)..raw_target.len()]
+        path = "$pv"
+        query = "$qv"
+    }
+
+    let headers: Vec<nitrox.types.Header> = []
+    let content_len: u64 = 0
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line.is_empty() { continue }
+        let colon = try { line.find(":")? } catch { _ => fail .MalformedRequest }
+        let kv: view str = line[0..colon]
+        let vv: view str = line[(colon + 1)..line.len()]
+        let k = "$kv".trim()
+        let v = "$vv".trim()
+        if nitrox.types.ascii_lower_eq(k, "content-length") {
+            let cl = try { std.num.parse_u64(v)? } catch { _ => fail .MalformedRequest }
+            content_len = cl
+        }
+        headers.push(nitrox.types.Header.new(k, v))
+    }
+
+    if content_len > max_body_bytes {
+        fail .BodyTooLarge
+    }
+    let body_start = head_end + 4
+    let avail = if raw.len > body_start { raw.len - body_start } else { 0 }
+    if content_len > avail {
+        fail .Incomplete
+    }
+    let take_len = if content_len > 0 { content_len } else { avail }
+    if take_len > max_body_bytes {
+        fail .BodyTooLarge
+    }
+    let body: Vec<u8> = Vec.with_capacity<u8>(take_len)
+    for i in 0..take_len {
+        body.push(raw[body_start + i])
+    }
+    nitrox.types.Request.new(method, path, query, move headers, move body)
+}
+
+/// Serializes a `Response` into RFC 9112 HTTP/1.1 wire bytes.
+pub fn serialize_http_response(resp: nitrox.types.Response, is_head: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256 + resp.body.len())
+    let reason = nitrox.types.status_text(resp.status)
+    out.push_str("HTTP/1.1 ${resp.status} $reason\r\n")
+    let has_cl = false
+    let has_conn = false
+    for h in resp.headers {
+        if nitrox.types.ascii_lower_eq(h.name, "content-length") { has_cl = true }
+        if nitrox.types.ascii_lower_eq(h.name, "connection") { has_conn = true }
+        out.push_str("${h.name}: ${h.value}\r\n")
+    }
+    if !has_cl {
+        out.push_str("content-length: ${resp.body.len()}\r\n")
+    }
+    if !has_conn {
+        out.push_str("connection: close\r\n")
+    }
+    out.push_str("\r\n")
+    if !is_head && resp.status != 204u16 && resp.status != 304u16 {
+        out.push_bytes(resp.body.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Serializes an HTTP/1.1 client request.
+pub fn serialize_http_request(req: nitrox.types.Request, host_header: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256 + req.body.len())
+    let target = if req.query.is_empty() { req.path.clone() } else { "${req.path}?${req.query}" }
+    out.push_str("${req.method.as_str()} $target HTTP/1.1\r\n")
+    let has_host = false
+    let has_cl = false
+    let has_conn = false
+    for h in req.headers {
+        if nitrox.types.ascii_lower_eq(h.name, "host") { has_host = true }
+        if nitrox.types.ascii_lower_eq(h.name, "content-length") { has_cl = true }
+        if nitrox.types.ascii_lower_eq(h.name, "connection") { has_conn = true }
+        out.push_str("${h.name}: ${h.value}\r\n")
+    }
+    if !has_host { out.push_str("host: $host_header\r\n") }
+    if !has_cl && !req.body.is_empty() { out.push_str("content-length: ${req.body.len()}\r\n") }
+    if !has_conn { out.push_str("connection: close\r\n") }
+    out.push_str("\r\n")
+    out.push_bytes(req.body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Parses an HTTP/1.1 response wire buffer.
+pub fn parse_http_response(raw: [u8]) -> nitrox.types.Response fails { WireError } {
+    let .Some(head_end) = find_header_end(raw) else { fail .Incomplete }
+    let head_str = try { std.text.from_utf8_slice(raw[0..head_end])? } catch { _ => fail .MalformedResponse }
+    let lines = head_str.split("\r\n")
+    if lines.is_empty() { fail .MalformedResponse }
+    let status_line = lines[0].split(" ")
+    if status_line.len() < 2 { fail .MalformedResponse }
+    let status = try { std.num.parse_u64(status_line[1])? } catch { _ => fail .MalformedResponse }
+    if status < 100 || status > 599 { fail .MalformedResponse }
+
+    let headers: Vec<nitrox.types.Header> = []
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line.is_empty() { continue }
+        let colon = try { line.find(":")? } catch { _ => continue }
+        let kv: view str = line[0..colon]
+        let vv: view str = line[(colon + 1)..line.len()]
+        headers.push(nitrox.types.Header.new("$kv".trim(), "$vv".trim()))
+    }
+    let body_start = head_end + 4
+    let body: Vec<u8> = []
+    if raw.len > body_start {
+        for i in body_start..raw.len {
+            body.push(raw[i])
+        }
+    }
+    nitrox.types.Response.new(status.to_u16(), move headers, move body)
+}
+
+/// RFC 6455 WebSocket frame (supports text/binary/close/ping/pong + client mask decoding).
+@derive(Eq, Show)
+pub struct WsFrame {
+    pub fin: bool
+    pub opcode: u8
+    pub payload: Vec<u8>
+}
+
+pub fn encode_ws_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(10 + payload.len)
+    out.push_byte(0x80u8 | (opcode & 0x0fu8))
+    if payload.len < 126 {
+        out.push_byte(payload.len.to_u8())
+    } else if payload.len <= 65535 {
+        out.push_byte(126u8)
+        out.push_u16_be(payload.len.to_u16())
+    } else {
+        out.push_byte(127u8)
+        out.push_u64_be(payload.len)
+    }
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_ws_frame(raw: [u8]) -> WsFrame fails { WireError } {
+    if raw.len < 2 { fail .Incomplete }
+    let fin = (raw[0] & 0x80u8) != 0u8
+    let opcode = raw[0] & 0x0fu8
+    let masked = (raw[1] & 0x80u8) != 0u8
+    let len_code = (raw[1] & 0x7fu8).to_u64()
+    let pos: u64 = 2
+    let payload_len: u64 = if len_code < 126 {
+        len_code
+    } else if len_code == 126 {
+        if raw.len < 4 { fail .Incomplete }
+        pos = 4
+        (raw[2].to_u64() << 8u64) | raw[3].to_u64()
+    } else {
+        if raw.len < 10 { fail .Incomplete }
+        pos = 10
+        let n: u64 = 0
+        for i in 2..10 { n = (n << 8u64) | raw[i].to_u64() }
+        n
+    }
+    let mask: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    if masked {
+        if raw.len < pos + 4 { fail .Incomplete }
+        mask = [raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]
+        pos += 4
+    }
+    if raw.len < pos + payload_len { fail .Incomplete }
+    let payload: Vec<u8> = Vec.with_capacity<u8>(payload_len)
+    for i in 0..payload_len {
+        let b = raw[pos + i]
+        payload.push(if masked { b ^ mask[i % 4] } else { b })
+    }
+    WsFrame { fin, opcode, payload }
+}

@@ -1,0 +1,183 @@
+namespace nitrox.runtime
+
+/// Executes Nitro v3 route rules (`cors`, `headers`, `redirect`) around a handler response.
+pub fn apply_cors_headers(mut resp: nitrox.types.Response, origin: str) {
+    let allow_origin = if origin.is_empty() { "*" } else { origin }
+    resp.set_header("access-control-allow-origin", allow_origin)
+    resp.set_header("access-control-allow-methods", "GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS")
+    resp.set_header("access-control-allow-headers", "*")
+}
+
+pub fn apply_rule_headers(mut resp: nitrox.types.Response, rule: nitrox.types.RouteRule, req: nitrox.types.Request) {
+    if rule.cors == .Some(true) {
+        let origin = req.header("origin") ?? "*"
+        apply_cors_headers(mut resp, origin)
+    }
+    if rule.robots is .Some(robots) {
+        resp.set_header("x-robots-tag", robots)
+    }
+    for h in rule.headers {
+        resp.set_header(h.name, h.value)
+    }
+}
+
+/// Core Nitrox server runtime matching Nitro v3's request lifecycle:
+/// static assets -> route rules (CORS preflight, redirect, headers) -> route dispatch -> 405 -> 404.
+pub struct NitroxApp {
+    pub router: nitrox.router.Router
+    pub rules: nitrox.router.RouteRulesMatcher
+    pub public_dir: Option<str>
+    pub max_body_bytes: u64
+    pub powered_by: str
+}
+
+pub fn NitroxApp.new(
+    base_url: str,
+    route_rules: Vec<nitrox.types.RouteRule>,
+    public_dir: Option<str>,
+    max_body_bytes: u64,
+    sip_key: std.crypto.SipKey,
+) -> NitroxApp {
+    NitroxApp {
+        router: nitrox.router.Router.new(base_url, sip_key)
+        rules: nitrox.router.RouteRulesMatcher.new(route_rules, sip_key)
+        public_dir: public_dir.clone()
+        max_body_bytes
+        powered_by: "nitrox"
+    }
+}
+
+/// In-process request execution (`serverFetch` parity) with a caller-supplied monomorphized handler dispatcher.
+pub fn server_fetch(
+    app: NitroxApp,
+    req: nitrox.types.Request,
+    dispatch_route: |u64, nitrox.types.Request, std.SecureMap<str, str>| -> nitrox.types.Response,
+) -> nitrox.types.Response
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    if req.body.len() > app.max_body_bytes {
+        return nitrox.types.Response.error_json(413u16, "Payload Too Large")
+    }
+
+    let rule = app.rules.resolve(req.path)
+
+    // 1. CORS preflight short-circuit
+    if rule.cors == .Some(true) && req.method == .Options {
+        let pre = nitrox.types.Response.new(204u16, move [], move [])
+        apply_rule_headers(mut pre, rule, req)
+        return pre
+    }
+
+    // 2. Redirect rule short-circuit
+    if rule.redirect_to is .Some(loc) {
+        let redir = nitrox.types.Response.redirect(loc, rule.redirect_status)
+        apply_rule_headers(mut redir, rule, req)
+        return redir
+    }
+
+    // 3. Static public assets
+    if app.public_dir is .Some(pdir) {
+        if nitrox.assets.serve_static(req, pdir)? is .Some(static_resp) {
+            apply_rule_headers(mut static_resp, rule, req)
+            return static_resp
+        }
+    }
+
+    // 4. Compiled route dispatch + 405 Method Not Allowed + 404 JSON error
+    let resp = match app.router.dispatch(req.method, req.path) {
+        .Matched(m) => {
+            let r = dispatch_route(m.id, req, m.params)
+            if req.method == .Head {
+                let head_resp = nitrox.types.Response.new(r.status, move r.headers, move [])
+                head_resp
+            } else {
+                r
+            }
+        }
+        .MethodNotAllowed(allow) => {
+            let err = nitrox.types.Response.error_json(405u16, "Method Not Allowed (allowed: $allow)")
+            err.set_header("allow", allow)
+            err
+        }
+        .NotFound => nitrox.types.Response.error_json(404u16, "Cannot find any route matching ${req.path}")
+    }
+
+    if !app.powered_by.is_empty() {
+        resp.set_header("x-powered-by", app.powered_by)
+    }
+    apply_rule_headers(mut resp, rule, req)
+    resp
+}
+
+/// Sends a single HTTP/1.1 request over TCP (`std.sys.Net`) and parses the response.
+/// Used by route-rule `proxy`, SSR Service Bridge, and AWS Lambda Runtime API client.
+pub fn tcp_http_request(host: str, port: u16, req: nitrox.types.Request) -> nitrox.types.Response
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed, WireError }
+{
+    let addr = if host == "localhost" || host == "127.0.0.1" {
+        std.sys.SocketAddr.localhost(port)
+    } else {
+        std.sys.SocketAddr.parse_ip(host, port)?
+    }
+    let fd = std.sys.Net.connect(addr, .None)?
+    let wire_req = serialize_http_request(req, "$host:$port")
+    let raw = std.bytes.Bytes.with_capacity(4096)
+    try {
+        std.sys.Net.send(fd, wire_req.view_of())?
+        loop {
+            let n = std.sys.Net.recv_upto(fd, mut raw, 16384)?
+            if n == 0 { break }
+        }
+    } catch {
+        err => {
+            std.sys.Net.close_quiet(move fd)
+            fail err
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    parse_http_response(raw.view_of())?
+}
+
+/// Accepts and serves up to `max_requests` HTTP/1.1 connections on an already-bound listener `fd`
+/// (`max_requests == 0` serves indefinitely).
+pub fn serve_listener(
+    listener: std.os.Fd,
+    app: NitroxApp,
+    max_requests: u64,
+    dispatch_route: |u64, nitrox.types.Request, std.SecureMap<str, str>| -> nitrox.types.Response,
+) needs { std.sys.Net, std.sys.Fs }
+  fails { std.sys.IoError }
+{
+    let handled: u64 = 0
+    loop {
+        if max_requests > 0 && handled >= max_requests { break }
+        let conn = std.sys.Net.accept(listener)?
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        let read_ok = true
+        try {
+            let _ = std.sys.Net.recv_upto(conn, mut buf, app.max_body_bytes + 16384)?
+        } catch {
+            _ => read_ok = false
+        }
+        if read_ok && !buf.is_empty() {
+            let is_head = false
+            let resp = try {
+                let parsed = parse_http_request(buf.view_of(), app.max_body_bytes)?
+                is_head = parsed.method == .Head
+                server_fetch(app, parsed, dispatch_route)?
+            } catch {
+                WireError.BodyTooLarge => nitrox.types.Response.error_json(413u16, "Payload Too Large")
+                WireError.MalformedRequest => nitrox.types.Response.error_json(400u16, "Bad Request")
+                WireError.Incomplete => nitrox.types.Response.error_json(400u16, "Incomplete Request")
+                WireError.MalformedResponse => nitrox.types.Response.error_json(502u16, "Bad Gateway")
+                std.sys.IoError { .. } => nitrox.types.Response.error_json(500u16, "Internal Server Error")
+            }
+            let wire_resp = serialize_http_response(resp, is_head)
+            let _ = try std.sys.Net.send(conn, wire_resp.view_of())
+        }
+        std.sys.Net.close_quiet(move conn)
+        handled += 1
+    }
+}

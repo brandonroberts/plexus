@@ -1,0 +1,261 @@
+namespace nitrox.assets
+
+@overflow(wrap)
+pub fn fnv1a_64(data: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    let prime: u64 = 0x0000_0100_0000_01b3u64
+    for i in 0..data.len {
+        h = (h ^ data[i].to_u64()) * prime
+    }
+    h
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    let shift: u64 = 60
+    loop {
+        let nib = (v >> shift) & 0xfu64
+        out.push_byte(digits.byte(nib))
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out.to_str() ?? "0"
+}
+
+/// Computes a strong ETag (`"<len>-<fnv1a64>"`) over asset bytes.
+pub fn compute_etag(data: [u8]) -> str {
+    let h = hex_u64(fnv1a_64(data))
+    "\"${data.len}-$h\""
+}
+
+fn strip_weak_etag(s: str) -> str {
+    let t = s.trim()
+    if t.starts_with("W/") && t.len() > 2 {
+        let tail: view str = t[2..t.len()]
+        "$tail"
+    } else {
+        t
+    }
+}
+
+/// Checks `If-None-Match` against `etag` (supports `*`, comma-separated tags, and `W/` weak prefixes).
+pub fn etag_matches(if_none_match: str, etag: str) -> bool {
+    let trimmed = if_none_match.trim()
+    if trimmed == "*" { return true }
+    let target = strip_weak_etag(etag)
+    for part in trimmed.split(",") {
+        if strip_weak_etag(part) == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Computes IEEE 802.3 CRC-32 (used for RFC 1952 gzip trailer).
+@overflow(wrap)
+pub fn crc32_ieee(data: [u8]) -> u32 {
+    let crc: u32 = 0xffff_ffffu32
+    for i in 0..data.len {
+        crc ^= data[i].to_u32()
+        for _ in 0..8 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xedb8_8320u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    crc ^ 0xffff_ffffu32
+}
+
+/// Compresses `input` into a standard RFC 1952 gzip stream using Blood's `std.compress.deflate`.
+pub fn gzip_compress(input: [u8]) -> Vec<u8> {
+    let raw_deflate = std.compress.deflate.deflate_level(input, 6u8)
+    let out = std.bytes.Bytes.with_capacity(18 + raw_deflate.len())
+    // RFC 1952 10-byte header: ID1, ID2, CM=deflate, FLG=0, MTIME=0, XFL=0, OS=255
+    out.push_byte(0x1fu8)
+    out.push_byte(0x8bu8)
+    out.push_byte(0x08u8)
+    out.push_byte(0x00u8)
+    out.push_u32_le(0u32)
+    out.push_byte(0x00u8)
+    out.push_byte(0xffu8)
+    out.push_bytes(raw_deflate.view_of())
+    out.push_u32_le(crc32_ieee(input))
+    out.push_u32_le(input.len.to_u32())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Rejects path traversal attempts (`..`, `\`, NUL, `%2e`, `%2f`).
+pub fn sanitize_public_path(raw_path: str) -> Option<str> {
+    if raw_path.is_empty() || !raw_path.starts_with("/") { return .None }
+    let lower = nitrox.types.ascii_lower(raw_path)
+    if lower.contains("..") || lower.contains("\\") || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return .None
+    }
+    for i in 0..raw_path.len() {
+        if raw_path.byte(i) == 0u8 { return .None }
+    }
+    if raw_path == "/" { return .Some("index.html") }
+    let rel_view: view str = raw_path[1..raw_path.len()]
+    let rel = "$rel_view"
+    if rel.ends_with("/") {
+        .Some("${rel}index.html")
+    } else {
+        .Some(rel)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ByteRange {
+    Valid { start: u64, end_incl: u64 }
+    Unsatisfiable
+    Ignore
+}
+
+/// Parses HTTP `Range: bytes=start-end` header against total `size`.
+pub fn parse_byte_range(header: str, size: u64) -> ByteRange {
+    let t = header.trim()
+    if !t.starts_with("bytes=") { return .Ignore }
+    if size == 0 { return .Unsatisfiable }
+    let spec_v: view str = t[6..t.len()]
+    let spec = "$spec_v".trim()
+    if spec.contains(",") { return .Ignore }
+    let dash = try { spec.find("-")? } catch { _ => return .Ignore }
+    let lhs_v: view str = spec[0..dash]
+    let rhs_v: view str = spec[(dash + 1)..spec.len()]
+    let lhs = "$lhs_v".trim()
+    let rhs = "$rhs_v".trim()
+
+    if lhs.is_empty() {
+        // Suffix range: bytes=-N
+        let n = try { std.num.parse_u64(rhs)? } catch { _ => return .Unsatisfiable }
+        if n == 0 { return .Unsatisfiable }
+        let start = if n >= size { 0 } else { size - n }
+        return .Valid { start, end_incl: size - 1 }
+    }
+
+    let start = try { std.num.parse_u64(lhs)? } catch { _ => return .Unsatisfiable }
+    if start >= size { return .Unsatisfiable }
+    let end_incl = if rhs.is_empty() {
+        size - 1
+    } else {
+        let e = try { std.num.parse_u64(rhs)? } catch { _ => return .Unsatisfiable }
+        if e < start { return .Unsatisfiable }
+        if e >= size { size - 1 } else { e }
+    }
+    .Valid { start, end_incl }
+}
+
+/// Serves a static file from `public_dir` with ETag/304, Range/206/416, pre-compressed `.gz`/`.br`, and HEAD support.
+pub fn serve_static(req: nitrox.types.Request, public_dir: str) -> Option<nitrox.types.Response>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    if req.method != .Get && req.method != .Head {
+        return .None
+    }
+    let .Some(rel) = sanitize_public_path(req.path) else {
+        return .None
+    }
+    let full = std.path.join(public_dir, rel)
+    if !std.sys.Fs.exists(full)? {
+        return .None
+    }
+
+    let mime = nitrox.scan.guess_mime(rel)
+    let accept_enc = nitrox.types.ascii_lower(req.header("accept-encoding") ?? "")
+    let content_encoding = ""
+    let chosen_path = full.clone()
+
+    if accept_enc.contains("br") && std.sys.Fs.exists("${full}.br")? {
+        chosen_path = "${full}.br"
+        content_encoding = "br"
+    } else if accept_enc.contains("gzip") && std.sys.Fs.exists("${full}.gz")? {
+        chosen_path = "${full}.gz"
+        content_encoding = "gzip"
+    }
+
+    let data = std.sys.Fs.read(chosen_path)?
+    let etag = compute_etag(data.view_of())
+
+    // Conditional 304 Not Modified
+    if req.header("if-none-match") is .Some(inm) {
+        if etag_matches(inm, etag) {
+            let headers: Vec<nitrox.types.Header> = [
+                nitrox.types.Header.new("etag", etag),
+                nitrox.types.Header.new("vary", "Accept-Encoding"),
+            ]
+            return .Some(nitrox.types.Response.new(304u16, move headers, move []))
+        }
+    }
+
+    // Byte Range handling (only when uncompressed or raw bytes)
+    if req.header("range") is .Some(rng) && content_encoding.is_empty() {
+        match parse_byte_range(rng, data.len()) {
+            .Valid { start, end_incl } => {
+                let slice_len = end_incl - start + 1
+                let chunk: Vec<u8> = if req.method == .Head {
+                    []
+                } else {
+                    data.slice(start, end_incl + 1)
+                }
+                let headers: Vec<nitrox.types.Header> = [
+                    nitrox.types.Header.new("content-type", mime),
+                    nitrox.types.Header.new("etag", etag),
+                    nitrox.types.Header.new("accept-ranges", "bytes"),
+                    nitrox.types.Header.new("content-range", "bytes $start-$end_incl/${data.len()}"),
+                    nitrox.types.Header.new("content-length", "$slice_len"),
+                ]
+                return .Some(nitrox.types.Response.new(206u16, move headers, move chunk))
+            }
+            .Unsatisfiable => {
+                let headers: Vec<nitrox.types.Header> = [
+                    nitrox.types.Header.new("content-range", "bytes */${data.len()}"),
+                ]
+                return .Some(nitrox.types.Response.new(416u16, move headers, move []))
+            }
+            .Ignore => ()
+        }
+    }
+
+    let total_len = data.len()
+    let body: Vec<u8> = if req.method == .Head { [] } else { data }
+    let headers: Vec<nitrox.types.Header> = [
+        nitrox.types.Header.new("content-type", mime),
+        nitrox.types.Header.new("etag", etag),
+        nitrox.types.Header.new("accept-ranges", "bytes"),
+        nitrox.types.Header.new("content-length", "$total_len"),
+        nitrox.types.Header.new("vary", "Accept-Encoding"),
+    ]
+    if !content_encoding.is_empty() {
+        headers.push(nitrox.types.Header.new("content-encoding", content_encoding))
+    }
+    .Some(nitrox.types.Response.new(200u16, move headers, move body))
+}
+
+/// Pre-compresses compressible public assets (> 1024 B) in `public_dir` with `.gz` companions.
+pub fn compress_public_assets(public_dir: str, assets: Vec<nitrox.types.AssetEntry>) -> u64
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let compressed_count: u64 = 0
+    for asset in assets {
+        if asset.size < 1024 { continue }
+        let is_text = asset.content_type.starts_with("text/")
+            || asset.content_type.contains("json")
+            || asset.content_type.contains("javascript")
+            || asset.content_type.contains("xml")
+            || asset.content_type.contains("svg")
+            || asset.content_type.contains("wasm")
+        if !is_text { continue }
+        let raw = std.sys.Fs.read(asset.file_path)?
+        let gz = gzip_compress(raw.view_of())
+        if gz.len() < raw.len() {
+            std.sys.Fs.write("${asset.file_path}.gz", gz)?
+            compressed_count += 1
+        }
+    }
+    compressed_count
+}
