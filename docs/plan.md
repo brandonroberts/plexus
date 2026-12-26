@@ -332,11 +332,30 @@ flowchart LR
 
 ---
 
-## 9. Completion Status (Phases 0–7 Delivered)
+## 9. Completion Status (Phases 0–7, Examples & Standalone Built Servers Delivered)
 
-- **Repository:** `https://github.com/brandonroberts/nitrox` (private, `main`) — **All Phases 0–7 implemented and verified.**
-- **Packages Delivered (16 workspace members + 2 Phase 0 spikes):** `pkg/nitrox_types`, `pkg/nitrox_config`, `pkg/nitrox_scan`, `pkg/nitrox_router`, `pkg/nitrox_assets`, `pkg/nitrox_codegen`, `pkg/nitrox_runtime`, `pkg/nitrox_kv`, `pkg/nitrox_cache`, `pkg/nitrox_db`, `pkg/nitrox_task`, `pkg/nitrox_trace`, `pkg/nitrox_dev`, `pkg/nitrox_prerender`, `pkg/nitrox_presets` (all 28 presets + WASM Edge ABI + SSR Service Bridge), and `apps/nitrox` (all 10 CLI commands).
-- **Verified Results (`./scripts/verify-phase7.sh` + `./spikes/verify-all.sh`):**
-  - Security audit: **0** `allow_ffi`, **0** `Ffi` blocks in `pkg/`/`apps/`, **0** `std.Unsafe`, **0** unseeded `Map.new`.
-  - Tests: **44/44** passing (`blood test`), **32-seed** property tests passing (`blood test --seeds 0:32`), **`@budget(max_heap_allocs: 0)`** static route proof, **`SimDisk`/`SimFs`** EIO fault-injection proof, and **3 `pkg/verify` finite-state proofs** (`nitrox_cache`, `nitrox_task`, `nitrox_dev`).
-  - Binaries & Performance: **934.3 KiB** native CLI (`3.42 ms` cold start, `3.05 ms` `nitrox fetch`), **16.6 KiB gzip** freestanding WASM edge module + **1,045 B gzip** Web Fetch shim (`1.47 ms` cold instantiate, `39.3 µs/req` warm round-trip), **10/10** live TCP HTTP/1.1 Nitro v3 parity assertions passing.
+- **Repository:** `https://github.com/brandonroberts/nitrox` (private, `main`) — **Phases 0–7, 9 verified examples, and standalone built-server compilation implemented and verified.**
+- **Packages Delivered (16 core workspace members + 2 Phase 0 spikes + 6 Blood example packages + 3 convention app examples):** `pkg/nitrox_types`, `pkg/nitrox_config`, `pkg/nitrox_scan`, `pkg/nitrox_router`, `pkg/nitrox_assets`, `pkg/nitrox_codegen` (including standalone server/WASM package codegen in `server_gen.blood`), `pkg/nitrox_runtime`, `pkg/nitrox_kv`, `pkg/nitrox_cache`, `pkg/nitrox_db`, `pkg/nitrox_task`, `pkg/nitrox_trace`, `pkg/nitrox_dev`, `pkg/nitrox_prerender`, `pkg/nitrox_presets` (all 28 presets + WASM Edge ABI + SSR Service Bridge), and `apps/nitrox` (all 10 CLI commands).
+- **Standalone Built-Server Compilation (`nitrox build`):**
+  - Native / Container / PaaS presets emit an isolated `.nitrox/server_pkg/` Blood package and compile a standalone release ELF binary to `.output/server/nitrox-server` (`405–428 KiB`, or `.output/server/bootstrap` for `aws-lambda`), wiring real user route handlers (`routes/*.blood`, `api/*.blood`), route rules (redirects, CORS preflight, header upserts), `/_openapi.json`, static asset serving from `.output/public`, Vite `index.html` fallback, and chunked-transfer-safe `[services.ssr]` forwarding (`NITROX_SSR_URL` -> `<!--ssr-outlet-->`).
+  - WASM Edge presets (`cloudflare`, `vercel`, `netlify`, `deno`, etc.) emit an isolated `.nitrox/wasm_pkg/` freestanding package (`caps: []`) and compile `.output/server/nitrox_edge.wasm` (`34 KiB` raw for `examples/cloudflare-wasm`) alongside `_nitrox_wasm_shim.mjs`.
+  - Passing `--no-compile` runs scan/codegen/preset/prerender emission via capability-pure `cmd_build_no_compile` without invoking `blood build`.
+- **Verified Results (`./scripts/verify-phase7.sh` + `./examples/verify-examples.sh` + `./spikes/verify-all.sh`):**
+  - Security audit: **0** `allow_ffi` / `Ffi` blocks in `pkg/` & `apps/` manifests, **0** `std.Unsafe`, **0** unseeded `Map.new`.
+  - Tests: **50/50** workspace tests passing (`blood test`), **32-seed** property tests passing (`blood test --seeds 0:32`), **`@budget(max_heap_allocs: 0)`** static route proof, **`SimDisk`/`SimFs`** EIO fault-injection proof, and **3 `pkg/verify` finite-state proofs** (`nitrox_cache`, `nitrox_task`, `nitrox_dev`).
+  - Binaries & Performance: **1,163.9 KiB** native `nitrox` CLI (`3.24 ms` cold start, `2.78 ms` `nitrox fetch`), **405–428 KiB** standalone compiled app server binaries, **40.5 KiB raw / 16.6 KiB gzip** freestanding WASM edge module + **1,045 B gzip** Web Fetch shim (`1.29 ms` cold instantiate, `38.7 µs/req` warm round-trip), **10/10** live TCP HTTP/1.1 Nitro v3 parity checks, and **9/9** live examples verified (`hello-world`, `api-routes`, `cloudflare-wasm`, `vite-ssr`, `cached-handler`, `kv-and-database`, `runtime-config`, `tasks-and-cron`, `tracing-and-ssr`).
+
+### Phase Commit Ledger (`main`)
+
+| Commit | Phase / Milestone | Summary |
+| :--- | :--- | :--- |
+| `bd395e1` | Phase 0 | Bootstrap Nitrox workspace & verified hot-reload + WASM Fetch ABI spikes |
+| `8cb7fae` | Phase 1 | `nitrox_types`, `nitrox_config`, `nitrox_scan`, `nitrox_router` |
+| `151b05a` | Phase 2 | `nitrox_assets`, `nitrox_codegen`, `nitrox_runtime` |
+| `71c4533` | Phase 3 | `nitrox_kv`, `nitrox_cache`, `nitrox_db`, `nitrox_task`, `nitrox_trace` + `pkg/verify` proofs |
+| `82c6d50` | Phases 4–6 | `nitrox_dev`, `nitrox_prerender`, 28 `nitrox_presets`, 10-command `nitrox` CLI |
+| `e83e53f` | Phase 7 | Security audit, live HTTP/WASM parity suite, benchmarks, migration guide, CI |
+| `2fc01f8` | Examples | 8 verified Nitrox usage examples + `examples/verify-examples.sh` |
+| `61151fd` | Vite SSR | Verified `examples/vite-ssr` with Nitrox SSR Service Bridge |
+| `a6e4671` | Built Server | Real standalone native (`nitrox-server` / `bootstrap`) & WASM (`nitrox_edge.wasm`) compilation in `nitrox build` |
+
