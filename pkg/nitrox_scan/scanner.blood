@@ -325,13 +325,19 @@ pub fn scan_project(cfg: nitrox.types.ResolvedConfig) -> nitrox.types.ScannedPro
         if project.renderer_template is .None && std.sys.Fs.exists(tmpl_file)? {
             project.renderer_template = .Some(tmpl_file)
         }
+        let vite_idx = std.path.join(scan_dir, "index.html")
+        if project.renderer_template is .None && std.sys.Fs.exists(vite_idx)? {
+            project.renderer_template = .Some(vite_idx)
+        }
     }
 
     if cfg.server_entry is .Some(se) {
-        project.server_entry = .Some(se.clone())
+        let resolved = if se.starts_with("/") { se.clone() } else { std.path.join(cfg.src_dir, se) }
+        project.server_entry = .Some(resolved)
     }
     if cfg.renderer_template is .Some(rt) {
-        project.renderer_template = .Some(rt.clone())
+        let resolved = if rt.starts_with("/") { rt.clone() } else { std.path.join(cfg.src_dir, rt) }
+        project.renderer_template = .Some(resolved)
     }
 
     project

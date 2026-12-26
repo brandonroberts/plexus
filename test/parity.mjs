@@ -33,13 +33,20 @@ try {
   assert.ok(createOut.includes("Created Nitrox project"));
   assert.ok(existsSync(join(appDir, "nitrox.toml")));
 
-  // 3. `nitrox build` across all Core 7 presets
-  for (const preset of ["standard", "docker", "aws-lambda", "cloudflare", "vercel", "netlify", "static"]) {
+  // 3. `nitrox build` across all Core 7 presets (real native/Lambda/WASM compiles + manifest checks)
+  for (const preset of ["standard", "aws-lambda", "cloudflare", "static"]) {
     const out = runCli(["build", appDir, "--preset", preset], work);
+    assert.ok(out.includes(`preset:      ${preset}`), `expected preset ${preset} in output:\n${out}`);
+  }
+  for (const preset of ["docker", "vercel", "netlify"]) {
+    const out = runCli(["build", appDir, "--preset", preset, "--no-compile"], work);
     assert.ok(out.includes(`preset:      ${preset}`), `expected preset ${preset} in output:\n${out}`);
   }
   assert.ok(existsSync(join(appDir, ".output/nitro.json")));
   assert.ok(existsSync(join(appDir, ".output/public/index.html")));
+  assert.ok(existsSync(join(appDir, ".output/server/nitrox-server")));
+  assert.ok(existsSync(join(appDir, ".output/server/bootstrap")));
+  assert.ok(existsSync(join(appDir, ".output/server/nitrox_edge.wasm")));
   assert.ok(existsSync(join(appDir, ".output/wrangler.json")));
   assert.ok(existsSync(join(appDir, ".output/.vercel/output/config.json")));
   assert.ok(existsSync(join(appDir, ".output/Dockerfile")));

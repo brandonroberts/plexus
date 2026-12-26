@@ -6,12 +6,12 @@ test "nitrox CLI create -> build -> fetch -> approve -> task flow runs determini
         assert std.sys.Fs.exists("/app/nitrox.toml")?
         assert std.sys.Fs.exists("/app/api/health.get.blood")?
 
-        assert cmd_build("/app", .None)? == 0u8
+        assert cmd_build_no_compile("/app", .None)? == 0u8
         assert std.sys.Fs.exists("/app/.output/nitro.json")?
         assert std.sys.Fs.exists("/app/.output/public/index.html")?
         assert std.sys.Fs.exists("/app/.output/tls-proxy/Caddyfile")?
 
-        assert cmd_build("/app", .Some("cloudflare"))? == 0u8
+        assert cmd_build_no_compile("/app", .Some("cloudflare"))? == 0u8
         assert std.sys.Fs.exists("/app/.output/wrangler.json")?
         assert std.sys.Fs.exists("/app/.output/server/_nitrox_wasm_shim.mjs")?
 

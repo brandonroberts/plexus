@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build:client": "vite build --outDir public/assets",
+    "build": "npm run build:client && npm run build:ssr",
+    "build:client": "vite build --outDir .output/public",
     "build:ssr": "vite build --ssr src/entry-server.ts --outDir dist/ssr"
   },
   "devDependencies": {

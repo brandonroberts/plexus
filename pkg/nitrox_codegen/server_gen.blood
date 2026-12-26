@@ -1,0 +1,587 @@
+namespace nitrox.codegen
+
+/// Extracts `namespace <name>` from a Blood source file.
+pub fn extract_blood_namespace(src: str) -> Option<str> {
+    for raw_line in src.lines() {
+        let line = raw_line.trim()
+        if line.starts_with("namespace ") {
+            let tail_v: view str = line[10..line.len()]
+            let ns = "$tail_v".trim()
+            if ns.ends_with(";") && ns.len() > 1 {
+                let cut: view str = ns[0..(ns.len() - 1)]
+                return .Some("$cut".trim())
+            }
+            if !ns.is_empty() {
+                return .Some(ns)
+            }
+        }
+    }
+    .None
+}
+
+/// Checks whether a route file declares `pub fn handle(` with a parameter (`true`) vs 0-arg (`false`).
+pub fn handler_takes_param(src: str) -> bool {
+    for raw_line in src.lines() {
+        let line = raw_line.trim()
+        if line.contains("pub fn handle(") {
+            if line.contains("pub fn handle()") { return false }
+            return true
+        }
+    }
+    false
+}
+
+fn route_param_prefix(route: str) -> Option<(str, bool)> {
+    // Returns (static_prefix, is_catchall) for routes like `/api/users/:id` or `/api/docs/:slug(.*)`
+    let colon = try { route.find(":")? } catch { _ => return .None }
+    let pre_v: view str = route[0..colon]
+    let is_catchall = route.ends_with("(.*)")
+    .Some(("$pre_v", is_catchall))
+}
+
+fn method_match_cond(m: nitrox.types.HttpMethod) -> str {
+    match m {
+        .Any => "true"
+        .Get => "(method == \"GET\" || method == \"HEAD\")"
+        _ => "method == \"${m.as_str()}\""
+    }
+}
+
+fn route_allow_str(m: nitrox.types.HttpMethod) -> str {
+    match m {
+        .Get => "GET, HEAD"
+        .Any => "GET, HEAD, POST, PUT, PATCH, DELETE"
+        _ => m.as_str()
+    }
+}
+
+fn emit_route_dispatch_arms(
+    mut b: std.bytes.Bytes,
+    scanned: nitrox.types.ScannedProject,
+    route_namespaces: Vec<(str, bool)>,
+    oa_enabled: bool,
+    oa_route: str,
+    oa_json: str,
+) {
+    if oa_enabled {
+        b.push_str("    if path == \"")
+        b.push_str(escape_blood_str(oa_route))
+        b.push_str("\" {\n")
+        b.push_str("        if method == \"GET\" || method == \"HEAD\" {\n")
+        b.push_str("            return mk_resp(200u16, \"application/json; charset=utf-8\", \"")
+        b.push_str(escape_blood_str(oa_json))
+        b.push_str("\", method == \"HEAD\")\n")
+        b.push_str("        }\n")
+        b.push_str("        return mk_405(\"GET, HEAD\")\n")
+        b.push_str("    }\n")
+    }
+
+    // Pass 1: exact static routes (highest specificity)
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        if rt.route.contains(":") || rt.route.contains("*") { continue }
+        let (ns, _) = route_namespaces[i].clone()
+        let ct = if rt.route.starts_with("/api") { "application/json; charset=utf-8" } else { "text/html; charset=utf-8" }
+        b.push_str("    if path == \"")
+        b.push_str(escape_blood_str(rt.route))
+        b.push_str("\" && ")
+        b.push_str(method_match_cond(rt.method))
+        b.push_str(" {\n")
+        b.push_str("        return mk_resp(200u16, \"$ct\", ${ns}.handle(), method == \"HEAD\")\n")
+        b.push_str("    }\n")
+    }
+
+    // Pass 2: single dynamic param routes (`/prefix/:param`)
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        if route_param_prefix(rt.route) is .Some((prefix, is_catchall)) {
+            if is_catchall { continue }
+            let (ns, takes_param) = route_namespaces[i].clone()
+            let ct = if rt.route.starts_with("/api") { "application/json; charset=utf-8" } else { "text/html; charset=utf-8" }
+            b.push_str("    if path.starts_with(\"")
+            b.push_str(escape_blood_str(prefix))
+            b.push_str("\") && path.len() > ${prefix.len()}u64 && ")
+            b.push_str(method_match_cond(rt.method))
+            b.push_str(" {\n")
+            b.push_str("        let seg_v: view str = path[${prefix.len()}u64..path.len()]\n")
+            b.push_str("        let seg = \"$$seg_v\"\n")
+            b.push_str("        if !seg.contains(\"/\") {\n")
+            if takes_param {
+                b.push_str("            return mk_resp(200u16, \"$ct\", ${ns}.handle(seg), method == \"HEAD\")\n")
+            } else {
+                b.push_str("            return mk_resp(200u16, \"$ct\", ${ns}.handle(), method == \"HEAD\")\n")
+            }
+            b.push_str("        }\n")
+            b.push_str("    }\n")
+        }
+    }
+
+    // Pass 3: catch-all routes (`/prefix/:slug(.*)`)
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        if route_param_prefix(rt.route) is .Some((prefix, is_catchall)) {
+            if !is_catchall { continue }
+            let (ns, takes_param) = route_namespaces[i].clone()
+            let ct = if rt.route.starts_with("/api") { "application/json; charset=utf-8" } else { "text/html; charset=utf-8" }
+            let base_no_slash = if prefix.ends_with("/") && prefix.len() > 1 {
+                let v: view str = prefix[0..(prefix.len() - 1)]
+                "$v"
+            } else {
+                prefix.clone()
+            }
+            b.push_str("    if (path == \"")
+            b.push_str(escape_blood_str(base_no_slash))
+            b.push_str("\" || path.starts_with(\"")
+            b.push_str(escape_blood_str(prefix))
+            b.push_str("\")) && ")
+            b.push_str(method_match_cond(rt.method))
+            b.push_str(" {\n")
+            b.push_str("        let slug = if path.len() > ${prefix.len()}u64 { let sv: view str = path[${prefix.len()}u64..path.len()]; \"$$sv\" } else { \"\" }\n")
+            if takes_param {
+                b.push_str("        return mk_resp(200u16, \"$ct\", ${ns}.handle(slug), method == \"HEAD\")\n")
+            } else {
+                b.push_str("        return mk_resp(200u16, \"$ct\", ${ns}.handle(), method == \"HEAD\")\n")
+            }
+            b.push_str("    }\n")
+        }
+    }
+
+    // Pass 4: 405 Method Not Allowed for exact paths matched by other methods
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        if rt.route.contains(":") || rt.route.contains("*") { continue }
+        if rt.method == .Any { continue }
+        b.push_str("    if path == \"")
+        b.push_str(escape_blood_str(rt.route))
+        b.push_str("\" { return mk_405(\"")
+        b.push_str(route_allow_str(rt.method))
+        b.push_str("\") }\n")
+    }
+}
+
+fn emit_route_rule_code(mut b: std.bytes.Bytes, cfg: nitrox.types.ResolvedConfig) {
+    // Redirect rules (highest priority)
+    for rr in cfg.route_rules {
+        if rr.redirect_to is .Some(loc) {
+            if rr.pattern.ends_with("/**") && rr.pattern.len() > 3 {
+                let base_v: view str = rr.pattern[0..(rr.pattern.len() - 3)]
+                let base = "$base_v"
+                b.push_str("    if path == \"")
+                b.push_str(escape_blood_str(base))
+                b.push_str("\" || path.starts_with(\"")
+                b.push_str(escape_blood_str("$base/"))
+                b.push_str("\") { return mk_redirect(\"")
+                b.push_str(escape_blood_str(loc))
+                b.push_str("\", ${rr.redirect_status}u16) }\n")
+            } else {
+                b.push_str("    if path == \"")
+                b.push_str(escape_blood_str(rr.pattern))
+                b.push_str("\" { return mk_redirect(\"")
+                b.push_str(escape_blood_str(loc))
+                b.push_str("\", ${rr.redirect_status}u16) }\n")
+            }
+        }
+    }
+    // CORS preflight rules
+    for rr in cfg.route_rules {
+        if rr.cors == .Some(true) {
+            if rr.pattern.ends_with("/**") && rr.pattern.len() > 3 {
+                let base_v: view str = rr.pattern[0..(rr.pattern.len() - 3)]
+                let base = "$base_v"
+                b.push_str("    if method == \"OPTIONS\" && (path == \"")
+                b.push_str(escape_blood_str(base))
+                b.push_str("\" || path.starts_with(\"")
+                b.push_str(escape_blood_str("$base/"))
+                b.push_str("\")) { return mk_cors_preflight() }\n")
+            } else {
+                b.push_str("    if method == \"OPTIONS\" && path == \"")
+                b.push_str(escape_blood_str(rr.pattern))
+                b.push_str("\" { return mk_cors_preflight() }\n")
+            }
+        }
+    }
+}
+
+fn emit_rule_headers_code(mut b: std.bytes.Bytes, cfg: nitrox.types.ResolvedConfig) {
+    for rr in cfg.route_rules {
+        let has_cors = rr.cors == .Some(true)
+        if !has_cors && rr.headers.is_empty() { continue }
+        if rr.pattern.ends_with("/**") && rr.pattern.len() > 3 {
+            let base_v: view str = rr.pattern[0..(rr.pattern.len() - 3)]
+            let base = "$base_v"
+            b.push_str("    if path == \"")
+            b.push_str(escape_blood_str(base))
+            b.push_str("\" || path.starts_with(\"")
+            b.push_str(escape_blood_str("$base/"))
+            b.push_str("\") {\n")
+        } else {
+            b.push_str("    if path == \"")
+            b.push_str(escape_blood_str(rr.pattern))
+            b.push_str("\" {\n")
+        }
+        if has_cors {
+            b.push_str("        set_hdr(mut resp, \"access-control-allow-origin\", \"*\")\n")
+            b.push_str("        set_hdr(mut resp, \"access-control-allow-methods\", \"GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS\")\n")
+        }
+        for h in rr.headers {
+            b.push_str("        set_hdr(mut resp, \"")
+            b.push_str(escape_blood_str(nitrox.types.ascii_lower(h.name)))
+            b.push_str("\", \"")
+            b.push_str(escape_blood_str(h.value))
+            b.push_str("\")\n")
+        }
+        b.push_str("    }\n")
+    }
+}
+
+/// Emits a self-contained, compilable Blood native server package in `<build_dir>/server_pkg/`
+/// that compiles user route handlers, route rules, OpenAPI, static asset serving, and `[services.ssr]`
+/// forwarding into a standalone release binary (`.output/server/nitrox-server`).
+pub fn emit_standalone_native_server_pkg(
+    cfg: nitrox.types.ResolvedConfig,
+    scanned: nitrox.types.ScannedProject,
+) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let pkg_dir = std.path.join(cfg.build_dir, "server_pkg")
+    let user_dir = std.path.join(pkg_dir, "user_routes")
+    std.sys.Fs.make_dir_all(user_dir)?
+
+    std.sys.write_text(
+        std.path.join(pkg_dir, "workspace.blood"),
+        "Workspace {\n    toolchain: \"0.0.23\"\n    members: [\".\"]\n}\n"
+    )?
+    std.sys.write_text(
+        std.path.join(pkg_dir, "package.blood"),
+        "Package {\n    name: \"nitrox_built_server\"\n    entry: \"nitrox.built.main\"\n    caps: [.Fs, .Net, .Env, .Stdio]\n}\n"
+    )?
+
+    let route_namespaces: Vec<(str, bool)> = []
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        let src = std.sys.Fs.read_text(rt.file_path)?
+        let (ns, has_ns) = match extract_blood_namespace(src) {
+            .Some(v) => (v, true)
+            .None => ("nitrox.built.r$i", false)
+        }
+        let takes_param = handler_takes_param(src)
+        let file_src = if has_ns { src } else { "namespace $ns\n$src" }
+        std.sys.write_text(std.path.join(user_dir, "r_${i}.blood"), file_src)?
+        route_namespaces.push((ns, takes_param))
+    }
+
+    let oa_json = generate_openapi_json(cfg, scanned)
+    let ssr_upstream = ""
+    for sv in cfg.services {
+        if sv.name == "ssr" { ssr_upstream = sv.upstream_url.clone() }
+    }
+    let tmpl_html = ""
+    if scanned.renderer_template is .Some(tp) {
+        if std.sys.Fs.exists(tp)? {
+            tmpl_html = std.sys.Fs.read_text(tp)?
+        }
+    }
+
+    let b = std.bytes.Bytes.with_capacity(8192)
+    b.push_str("// Auto-generated standalone Nitrox production server binary\n")
+    b.push_str("namespace nitrox.built\n\n")
+    b.push_str("struct BuiltResp {\n    status: u16\n    headers: Vec<(str, str)>\n    body: Vec<u8>\n}\n\n")
+    b.push_str("fn mk_resp(status: u16, ct: str, body_str: str, is_head: bool) -> BuiltResp {\n")
+    b.push_str("    let bs = std.bytes.of_str(body_str)\n")
+    b.push_str("    let len = bs.len()\n")
+    b.push_str("    let out_body: Vec<u8> = if is_head { [] } else { bs }\n")
+    b.push_str("    BuiltResp { status, headers: [(\"content-type\", ct.clone()), (\"content-length\", \"$$len\")], body: out_body }\n}\n\n")
+    b.push_str("fn mk_405(allow: str) -> BuiltResp {\n")
+    b.push_str("    let body = \"{\\\"error\\\":true,\\\"statusCode\\\":405,\\\"message\\\":\\\"Method Not Allowed\\\"}\"\n")
+    b.push_str("    let bs = std.bytes.of_str(body)\n")
+    b.push_str("    let len = bs.len()\n")
+    b.push_str("    BuiltResp { status: 405u16, headers: [(\"content-type\", \"application/json; charset=utf-8\"), (\"allow\", allow.clone()), (\"content-length\", \"$$len\")], body: bs }\n}\n\n")
+    b.push_str("fn mk_redirect(loc: str, status: u16) -> BuiltResp {\n")
+    b.push_str("    BuiltResp { status, headers: [(\"location\", loc.clone()), (\"content-length\", \"0\")], body: [] }\n}\n\n")
+    b.push_str("fn mk_cors_preflight() -> BuiltResp {\n")
+    b.push_str("    BuiltResp { status: 204u16, headers: [(\"access-control-allow-origin\", \"*\"), (\"access-control-allow-methods\", \"GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS\"), (\"access-control-allow-headers\", \"*\"), (\"content-length\", \"0\")], body: [] }\n}\n\n")
+    b.push_str("fn guess_mime(path: str) -> str {\n")
+    b.push_str("    if path.ends_with(\".html\") { return \"text/html; charset=utf-8\" }\n")
+    b.push_str("    if path.ends_with(\".js\") || path.ends_with(\".mjs\") { return \"text/javascript; charset=utf-8\" }\n")
+    b.push_str("    if path.ends_with(\".css\") { return \"text/css; charset=utf-8\" }\n")
+    b.push_str("    if path.ends_with(\".json\") { return \"application/json; charset=utf-8\" }\n")
+    b.push_str("    if path.ends_with(\".txt\") { return \"text/plain; charset=utf-8\" }\n")
+    b.push_str("    if path.ends_with(\".svg\") { return \"image/svg+xml\" }\n")
+    b.push_str("    if path.ends_with(\".wasm\") { return \"application/wasm\" }\n")
+    b.push_str("    \"application/octet-stream\"\n}\n\n")
+
+    // Static file lookup helper
+    b.push_str("fn try_serve_public(pub_dir: str, method: str, path: str, skip_root_index: bool) -> Option<BuiltResp> needs { std.sys.Fs } {\n")
+    b.push_str("    if method != \"GET\" && method != \"HEAD\" { return .None }\n")
+    b.push_str("    if skip_root_index && path == \"/\" { return .None }\n")
+    b.push_str("    if path.contains(\"..\") || path.contains(\"\\\\\") { return .None }\n")
+    b.push_str("    let rel = if path == \"/\" { \"index.html\" } else { let v: view str = path[1..path.len()]; \"$$v\" }\n")
+    b.push_str("    let full = std.path.join(pub_dir, rel)\n")
+    b.push_str("    let exists = try { std.sys.Fs.exists(full)? } catch { _ => false }\n")
+    b.push_str("    if !exists { return .None }\n")
+    b.push_str("    let data = try { std.sys.Fs.read(full)? } catch { _ => return .None }\n")
+    b.push_str("    let len = data.len()\n")
+    b.push_str("    let out_body: Vec<u8> = if method == \"HEAD\" { [] } else { data }\n")
+    b.push_str("    .Some(BuiltResp { status: 200u16, headers: [(\"content-type\", guess_mime(rel)), (\"content-length\", \"$$len\")], body: out_body })\n}\n\n")
+
+    // SSR service bridge helper (when [services.ssr] is configured)
+    b.push_str("fn fetch_ssr_fragment(upstream: str, path: str) -> Option<str> needs { std.sys.Net } {\n")
+    b.push_str("    if upstream.is_empty() { return .None }\n")
+    b.push_str("    let rest = if upstream.starts_with(\"http://\") { let v: view str = upstream[7..upstream.len()]; \"$$v\" } else { upstream.clone() }\n")
+    b.push_str("    let colon = try { rest.find(\":\")? } catch { _ => return .None }\n")
+    b.push_str("    let hv: view str = rest[0..colon]\n")
+    b.push_str("    let pv: view str = rest[(colon + 1)..rest.len()]\n")
+    b.push_str("    let port = try { std.num.parse_u64(\"$$pv\")? } catch { _ => return .None }\n")
+    b.push_str("    let addr = if \"$$hv\" == \"localhost\" || \"$$hv\" == \"127.0.0.1\" { std.sys.SocketAddr.localhost(port.to_u16()) } else { try { std.sys.SocketAddr.parse_ip(\"$$hv\", port.to_u16())? } catch { _ => return .None } }\n")
+    b.push_str("    let fd = try { std.sys.Net.connect(addr, .None)? } catch { _ => return .None }\n")
+    b.push_str("    let req = std.bytes.of_str(\"GET /__ssr?path=$$path HTTP/1.1\\r\\nHost: $$rest\\r\\nConnection: close\\r\\n\\r\\n\")\n")
+    b.push_str("    let raw = std.bytes.Bytes.with_capacity(4096)\n")
+    b.push_str("    let ok = true\n")
+    b.push_str("    try {\n")
+    b.push_str("        std.sys.Net.send(fd, req.view_of())?\n")
+    b.push_str("        loop {\n")
+    b.push_str("            let n = std.sys.Net.recv_upto(fd, mut raw, 16384)?\n")
+    b.push_str("            if n == 0 { break }\n")
+    b.push_str("        }\n")
+    b.push_str("    } catch { _ => ok = false }\n")
+    b.push_str("    std.sys.Net.close_quiet(move fd)\n")
+    b.push_str("    if !ok { return .None }\n")
+    b.push_str("    let txt = try { raw.to_str()? } catch { _ => return .None }\n")
+    b.push_str("    let sep = try { txt.find(\"\\r\\n\\r\\n\")? } catch { _ => return .None }\n")
+    b.push_str("    let hv2: view str = txt[0..sep]\n")
+    b.push_str("    let hdrs_txt = \"$$hv2\"\n")
+    b.push_str("    let bv: view str = txt[(sep + 4)..txt.len()]\n")
+    b.push_str("    let body_raw = \"$$bv\"\n")
+    b.push_str("    if hdrs_txt.contains(\"chunked\") || hdrs_txt.contains(\"Chunked\") {\n")
+    b.push_str("        let out = std.bytes.Bytes.with_capacity(body_raw.len())\n")
+    b.push_str("        let pos: u64 = 0\n")
+    b.push_str("        while pos < body_raw.len() {\n")
+    b.push_str("            let nl = try { body_raw.find_from(\"\\r\\n\", pos)? } catch { _ => break }\n")
+    b.push_str("            let hex_v: view str = body_raw[pos..nl]\n")
+    b.push_str("            let hex_s = \"$$hex_v\".trim()\n")
+    b.push_str("            let chunk_len: u64 = 0\n")
+    b.push_str("            for j in 0..hex_s.len() {\n")
+    b.push_str("                let ch = hex_s.byte(j)\n")
+    b.push_str("                if ch >= 48u8 && ch <= 57u8 { chunk_len = chunk_len * 16 + (ch - 48u8).to_u64() }\n")
+    b.push_str("                else if ch >= 97u8 && ch <= 102u8 { chunk_len = chunk_len * 16 + (ch - 87u8).to_u64() }\n")
+    b.push_str("                else if ch >= 65u8 && ch <= 70u8 { chunk_len = chunk_len * 16 + (ch - 55u8).to_u64() }\n")
+    b.push_str("                else { break }\n")
+    b.push_str("            }\n")
+    b.push_str("            if chunk_len == 0 { break }\n")
+    b.push_str("            let data_start = nl + 2\n")
+    b.push_str("            let data_end = data_start + chunk_len\n")
+    b.push_str("            if data_end > body_raw.len() { break }\n")
+    b.push_str("            let cv: view str = body_raw[data_start..data_end]\n")
+    b.push_str("            out.push_str(\"$$cv\")\n")
+    b.push_str("            pos = data_end + 2\n")
+    b.push_str("        }\n")
+    b.push_str("        return try { .Some(out.to_str()?) } catch { _ => .Some(body_raw) }\n")
+    b.push_str("    }\n")
+    b.push_str("    .Some(body_raw)\n}\n\n")
+
+    // Main request dispatcher
+    let has_tmpl_str = if !tmpl_html.is_empty() { "true" } else { "false" }
+    b.push_str("fn dispatch(method: str, path: str, pub_dir: str, ssr_url: str) -> BuiltResp needs { std.sys.Fs, std.sys.Net } {\n")
+    emit_route_rule_code(mut b, cfg)
+    b.push_str("    let skip_root = $has_tmpl_str && !ssr_url.is_empty()\n")
+    b.push_str("    if try_serve_public(pub_dir, method, path, skip_root) is .Some(st) { return st }\n")
+    emit_route_dispatch_arms(mut b, scanned, route_namespaces, cfg.open_api.enabled, cfg.open_api.route, oa_json)
+
+    if !tmpl_html.is_empty() {
+        b.push_str("    if (method == \"GET\" || method == \"HEAD\") && !path.starts_with(\"/api\") {\n")
+        b.push_str("        let built_idx = std.path.join(pub_dir, \"index.html\")\n")
+        b.push_str("        let tmpl = try {\n")
+        b.push_str("            if std.sys.Fs.exists(built_idx)? { std.sys.Fs.read_text(built_idx)? } else { \"")
+        b.push_str(escape_blood_str(tmpl_html))
+        b.push_str("\" }\n")
+        b.push_str("        } catch { _ => \"")
+        b.push_str(escape_blood_str(tmpl_html))
+        b.push_str("\" }\n")
+        b.push_str("        let frag = fetch_ssr_fragment(ssr_url, path) ?? \"\"\n")
+        b.push_str("        let html = tmpl.replace(\"<!--ssr-outlet-->\", frag).replace(\"{{ title }}\", \"")
+        b.push_str(escape_blood_str(cfg.name))
+        b.push_str("\")\n")
+        b.push_str("        return mk_resp(200u16, \"text/html; charset=utf-8\", html, method == \"HEAD\")\n")
+        b.push_str("    }\n")
+    }
+
+    b.push_str("    let not_found = \"{\\\"error\\\":true,\\\"statusCode\\\":404,\\\"message\\\":\\\"Not Found\\\"}\"\n")
+    b.push_str("    mk_resp(404u16, \"application/json; charset=utf-8\", not_found, method == \"HEAD\")\n}\n\n")
+
+    b.push_str("fn set_hdr(mut resp: BuiltResp, k: str, v: str) {\n")
+    b.push_str("    for i in 0..resp.headers.len() {\n")
+    b.push_str("        let (ek, _) = resp.headers[i].clone()\n")
+    b.push_str("        if ek == k { resp.headers[i] = (k.clone(), v.clone()); return }\n")
+    b.push_str("    }\n")
+    b.push_str("    resp.headers.push((k.clone(), v.clone()))\n}\n\n")
+    b.push_str("fn apply_headers(mut resp: BuiltResp, path: str) {\n")
+    b.push_str("    set_hdr(mut resp, \"x-powered-by\", \"nitrox-built\")\n")
+    emit_rule_headers_code(mut b, cfg)
+    b.push_str("}\n\n")
+
+    b.push_str("fn status_phrase(c: u16) -> str {\n")
+    b.push_str("    match c { 200u16 => \"OK\", 204u16 => \"No Content\", 301u16 => \"Moved Permanently\", 302u16 => \"Found\", 307u16 => \"Temporary Redirect\", 404u16 => \"Not Found\", 405u16 => \"Method Not Allowed\", _ => \"OK\" }\n}\n\n")
+
+    b.push_str("pub fn main() -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {\n")
+    b.push_str("    let host = std.sys.Env.var(\"HOST\") ?? \"")
+    b.push_str(escape_blood_str(cfg.host))
+    b.push_str("\"\n")
+    b.push_str("    let port_s = std.sys.Env.var(\"PORT\") ?? \"${cfg.port}\"\n")
+    b.push_str("    let port = (try { std.num.parse_u64(port_s)? } catch { _ => ${cfg.port}u64 }).to_u16()\n")
+    b.push_str("    let pub_dir = std.sys.Env.var(\"NITROX_PUBLIC_DIR\") ?? \"")
+    b.push_str(escape_blood_str(cfg.output_public_dir))
+    b.push_str("\"\n")
+    b.push_str("    let ssr_url = std.sys.Env.var(\"NITROX_SSR_URL\") ?? \"")
+    b.push_str(escape_blood_str(ssr_upstream))
+    b.push_str("\"\n")
+    b.push_str("    let max_s = std.sys.Env.var(\"NITROX_MAX_REQUESTS\") ?? \"0\"\n")
+    b.push_str("    let max_reqs = try { std.num.parse_u64(max_s)? } catch { _ => 0u64 }\n")
+    b.push_str("    let addr = if host == \"0.0.0.0\" { std.sys.SocketAddr.unspecified(port) } else if host == \"127.0.0.1\" || host == \"localhost\" { std.sys.SocketAddr.localhost(port) } else { std.sys.SocketAddr.parse_ip(host, port)? }\n")
+    b.push_str("    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128i32 })?\n")
+    b.push_str("    let bound_port = try { std.sys.Net.local_port(listener)? } catch { _ => port }\n")
+    b.push_str("    let _ = try std.sys.Stdio.write_out(\"Nitrox built server listening on http://$$host:$$bound_port\\n\")\n")
+    b.push_str("    let handled: u64 = 0\n")
+    b.push_str("    loop {\n")
+    b.push_str("        if max_reqs > 0 && handled >= max_reqs { break }\n")
+    b.push_str("        let conn = try { std.sys.Net.accept(listener)? } catch { _ => break }\n")
+    b.push_str("        let req_buf = std.bytes.Bytes.with_capacity(4096)\n")
+    b.push_str("        let _ = try std.sys.Net.recv_upto(conn, mut req_buf, 65536)\n")
+    b.push_str("        if !req_buf.is_empty() {\n")
+    b.push_str("            let txt = try { req_buf.to_str()? } catch { _ => \"\" }\n")
+    b.push_str("            let first_end = try { txt.find(\"\\r\\n\")? } catch { _ => txt.len() }\n")
+    b.push_str("            let fl_v: view str = txt[0..first_end]\n")
+    b.push_str("            let parts = \"$$fl_v\".split(\" \")\n")
+    b.push_str("            let method = if parts.len() > 0 { parts[0].clone() } else { \"GET\" }\n")
+    b.push_str("            let raw_t = if parts.len() > 1 { parts[1].clone() } else { \"/\" }\n")
+    b.push_str("            let q_i = try { raw_t.find(\"?\")? } catch { _ => raw_t.len() }\n")
+    b.push_str("            let pv: view str = raw_t[0..q_i]\n")
+    b.push_str("            let path = \"$$pv\"\n")
+    b.push_str("            let resp = dispatch(method, path, pub_dir, ssr_url)\n")
+    b.push_str("            apply_headers(mut resp, path)\n")
+    b.push_str("            let wire = std.bytes.Bytes.with_capacity(256 + resp.body.len())\n")
+    b.push_str("            wire.push_str(\"HTTP/1.1 $${resp.status} $${status_phrase(resp.status)}\\r\\n\")\n")
+    b.push_str("            for h in resp.headers {\n")
+    b.push_str("                let (hk, hv) = h\n")
+    b.push_str("                wire.push_str(\"$$hk: $$hv\\r\\n\")\n")
+    b.push_str("            }\n")
+    b.push_str("            wire.push_str(\"connection: close\\r\\n\\r\\n\")\n")
+    b.push_str("            if method != \"HEAD\" && resp.status != 204u16 {\n")
+    b.push_str("                wire.push_bytes(resp.body.view_of())\n")
+    b.push_str("            }\n")
+    b.push_str("            let _ = try std.sys.Net.send(conn, wire.view_of())\n")
+    b.push_str("        }\n")
+    b.push_str("        std.sys.Net.close_quiet(move conn)\n")
+    b.push_str("        handled += 1\n")
+    b.push_str("    }\n")
+    b.push_str("    std.sys.Net.close_quiet(move listener)\n")
+    b.push_str("    0u8\n}\n")
+
+    let main_src = b.to_str() ?? ""
+    std.sys.write_text(std.path.join(pkg_dir, "main.blood"), main_src)?
+    pkg_dir
+}
+
+/// Emits a freestanding `wasm32-unknown-unknown` Blood edge worker package in `<build_dir>/wasm_pkg/`
+/// that compiles all user routes + route rules into `.output/server/nitrox_edge.wasm`.
+pub fn emit_standalone_wasm_pkg(
+    cfg: nitrox.types.ResolvedConfig,
+    scanned: nitrox.types.ScannedProject,
+) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let pkg_dir = std.path.join(cfg.build_dir, "wasm_pkg")
+    let user_dir = std.path.join(pkg_dir, "user_routes")
+    std.sys.Fs.make_dir_all(user_dir)?
+
+    std.sys.write_text(
+        std.path.join(pkg_dir, "workspace.blood"),
+        "Workspace {\n    toolchain: \"0.0.23\"\n    members: [\".\"]\n}\n"
+    )?
+    std.sys.write_text(
+        std.path.join(pkg_dir, "package.blood"),
+        "Package {\n    name: \"nitrox_built_wasm\"\n    entry: \"nitrox.built.wasm.root\"\n    caps: []\n    test_caps: []\n    ffi: Ffi { symbols: [\"nitrox_*\"] }\n}\n"
+    )?
+
+    let route_namespaces: Vec<(str, bool)> = []
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        let src = std.sys.Fs.read_text(rt.file_path)?
+        let (ns, has_ns) = match extract_blood_namespace(src) {
+            .Some(v) => (v, true)
+            .None => ("nitrox.built.r$i", false)
+        }
+        let takes_param = handler_takes_param(src)
+        let file_src = if has_ns { src } else { "namespace $ns\n$src" }
+        std.sys.write_text(std.path.join(user_dir, "r_${i}.blood"), file_src)?
+        route_namespaces.push((ns, takes_param))
+    }
+
+    let oa_json = generate_openapi_json(cfg, scanned)
+    let b = std.bytes.Bytes.with_capacity(6144)
+    b.push_str("// Auto-generated standalone Nitrox wasm32-unknown-unknown edge worker\n")
+    b.push_str("namespace nitrox.built.wasm\n\n")
+    b.push_str("struct BuiltResp { status: u16, headers: Vec<(str, str)>, body: Vec<u8> }\n\n")
+    b.push_str("fn mk_resp(status: u16, ct: str, body_str: str, is_head: bool) -> BuiltResp {\n")
+    b.push_str("    let bs = std.bytes.of_str(body_str)\n")
+    b.push_str("    let out_body: Vec<u8> = if is_head { [] } else { bs }\n")
+    b.push_str("    BuiltResp { status, headers: [(\"content-type\", ct.clone()), (\"x-powered-by\", \"nitrox-wasm\")], body: out_body }\n}\n\n")
+    b.push_str("fn mk_405(allow: str) -> BuiltResp {\n")
+    b.push_str("    BuiltResp { status: 405u16, headers: [(\"content-type\", \"application/json; charset=utf-8\"), (\"allow\", allow.clone())], body: std.bytes.of_str(\"{\\\"error\\\":true,\\\"statusCode\\\":405}\") }\n}\n\n")
+    b.push_str("fn mk_redirect(loc: str, status: u16) -> BuiltResp {\n")
+    b.push_str("    BuiltResp { status, headers: [(\"location\", loc.clone())], body: [] }\n}\n\n")
+    b.push_str("fn mk_cors_preflight() -> BuiltResp {\n")
+    b.push_str("    BuiltResp { status: 204u16, headers: [(\"access-control-allow-origin\", \"*\"), (\"access-control-allow-methods\", \"GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS\")], body: [] }\n}\n\n")
+    b.push_str("fn read_u16_le(buf: [u8], pos: u64) -> Option<u16> {\n    if pos + 2 > buf.len { return .None }\n    .Some(buf[pos].to_u16() | (buf[pos + 1].to_u16() << 8u16))\n}\n\n")
+    b.push_str("fn read_u32_le(buf: [u8], pos: u64) -> Option<u32> {\n    if pos + 4 > buf.len { return .None }\n    .Some(buf[pos].to_u32() | (buf[pos + 1].to_u32() << 8u32) | (buf[pos + 2].to_u32() << 16u32) | (buf[pos + 3].to_u32() << 24u32))\n}\n\n")
+    b.push_str("fn dispatch(method: str, path: str) -> BuiltResp {\n")
+    emit_route_rule_code(mut b, cfg)
+    emit_route_dispatch_arms(mut b, scanned, route_namespaces, cfg.open_api.enabled, cfg.open_api.route, oa_json)
+    b.push_str("    mk_resp(404u16, \"application/json; charset=utf-8\", \"{\\\"error\\\":true,\\\"statusCode\\\":404}\", method == \"HEAD\")\n}\n\n")
+    b.push_str("fn set_hdr(mut resp: BuiltResp, k: str, v: str) {\n")
+    b.push_str("    for i in 0..resp.headers.len() {\n")
+    b.push_str("        let (ek, _) = resp.headers[i].clone()\n")
+    b.push_str("        if ek == k { resp.headers[i] = (k.clone(), v.clone()); return }\n")
+    b.push_str("    }\n")
+    b.push_str("    resp.headers.push((k.clone(), v.clone()))\n}\n\n")
+    b.push_str("fn apply_headers(mut resp: BuiltResp, path: str) {\n")
+    emit_rule_headers_code(mut b, cfg)
+    b.push_str("}\n\n")
+    b.push_str("@export(\"nitrox_handle\")\npub fn nitrox_handle(req: [u8], mut out: [u8]) -> u64 {\n")
+    b.push_str("    let .Some(mlen) = read_u16_le(req, 0) else { return 2u64 << 32u64 }\n")
+    b.push_str("    let p_off = 2 + mlen.to_u64()\n")
+    b.push_str("    if p_off > req.len { return 2u64 << 32u64 }\n")
+    b.push_str("    let .Some(plen) = read_u16_le(req, p_off) else { return 2u64 << 32u64 }\n")
+    b.push_str("    let b_off = p_off + 2 + plen.to_u64()\n")
+    b.push_str("    if b_off > req.len { return 2u64 << 32u64 }\n")
+    b.push_str("    let .Some(blen) = read_u32_le(req, b_off) else { return 2u64 << 32u64 }\n")
+    b.push_str("    if b_off + 4 + blen.to_u64() > req.len { return 2u64 << 32u64 }\n")
+    b.push_str("    let method = try { std.text.from_utf8_slice(req[2..p_off])? } catch { _ => return 2u64 << 32u64 }\n")
+    b.push_str("    let path = try { std.text.from_utf8_slice(req[(p_off + 2)..b_off])? } catch { _ => return 2u64 << 32u64 }\n")
+    b.push_str("    let resp = dispatch(method, path)\n")
+    b.push_str("    apply_headers(mut resp, path)\n")
+    b.push_str("    let enc = std.bytes.Bytes.with_capacity(64 + resp.body.len())\n")
+    b.push_str("    enc.push_u16_le(resp.status)\n")
+    b.push_str("    enc.push_u16_le(resp.headers.len().to_u16())\n")
+    b.push_str("    for h in resp.headers {\n")
+    b.push_str("        let (hk, hv) = h\n")
+    b.push_str("        let kb = std.bytes.of_str(hk)\n")
+    b.push_str("        let vb = std.bytes.of_str(hv)\n")
+    b.push_str("        enc.push_u16_le(kb.len().to_u16())\n")
+    b.push_str("        enc.push_bytes(kb.view_of())\n")
+    b.push_str("        enc.push_u16_le(vb.len().to_u16())\n")
+    b.push_str("        enc.push_bytes(vb.view_of())\n")
+    b.push_str("    }\n")
+    b.push_str("    enc.push_u32_le(resp.body.len().to_u32())\n")
+    b.push_str("    enc.push_bytes(resp.body.view_of())\n")
+    b.push_str("    let bytes = enc.view_of()\n")
+    b.push_str("    if bytes.len > out.len { return (1u64 << 32u64) | bytes.len }\n")
+    b.push_str("    for i in 0..bytes.len { out[i] = bytes[i] }\n")
+    b.push_str("    bytes.len\n}\n\n")
+    b.push_str("@export(\"nitrox_root\")\npub fn root(flag: u32) -> u32 {\n")
+    b.push_str("    if flag == 0x4e54_5258 {\n        let empty: [u8; 0] = []\n        let out: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]\n        let _ = nitrox_handle(empty, mut out)\n    }\n    0x4e54_5258\n}\n")
+
+    std.sys.write_text(std.path.join(pkg_dir, "edge.blood"), b.to_str() ?? "")?
+    pkg_dir
+}

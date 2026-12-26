@@ -74,5 +74,24 @@ test "emit_project writes generated virtual modules and OpenAPI JSON under MemFs
         let oa = std.sys.Fs.read_text("/app/.nitrox/gen/openapi.json")?
         assert oa.contains("\"openapi\":\"3.1.0\"")
         assert oa.contains("api_users_id")
+
+        // Verify standalone native & WASM server package generation
+        std.sys.Fs.make_dir_all("/app/api/users")?
+        std.sys.write_text(
+            "/app/api/users/[id].get.blood",
+            "namespace demo.api.user\npub fn handle(id: str) -> str { \"{\\\"id\\\":\\\"$$id\\\"}\" }\n"
+        )?
+        let native_dir = emit_standalone_native_server_pkg(cfg, scanned)?
+        assert std.sys.Fs.exists(std.path.join(native_dir, "workspace.blood"))?
+        assert std.sys.Fs.exists(std.path.join(native_dir, "package.blood"))?
+        let main_src = std.sys.Fs.read_text(std.path.join(native_dir, "main.blood"))?
+        assert main_src.contains("demo.api.user.handle(seg)")
+
+        let wasm_dir = emit_standalone_wasm_pkg(cfg, scanned)?
+        assert std.sys.Fs.exists(std.path.join(wasm_dir, "workspace.blood"))?
+        let edge_src = std.sys.Fs.read_text(std.path.join(wasm_dir, "edge.blood"))?
+        assert edge_src.contains("@export(\"nitrox_handle\")")
+        assert edge_src.contains("demo.api.user.handle(seg)")
     }
 }
+

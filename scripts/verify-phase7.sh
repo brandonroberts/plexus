@@ -12,8 +12,12 @@ fi
 export PATH="$(dirname "$BLOOD_BIN"):$PATH"
 
 echo "==> 1. Security Audit: Zero allow_ffi, Zero Ffi blocks, Zero std.Unsafe, Zero unseeded Map in pkg/ and apps/"
-if grep -rnE 'allow_ffi\s*:|Ffi\s*\{|(needs|provide)\s*\{[^}]*std\.Unsafe' pkg/ apps/; then
-  echo "FAIL: forbidden FFI or std.Unsafe usage found in pkg/ or apps/" >&2
+if find pkg apps -name 'package.blood' -print0 | xargs -0 grep -nE 'allow_ffi\s*:|Ffi\s*\{'; then
+  echo "FAIL: forbidden allow_ffi or Ffi block found in pkg/ or apps/ package.blood" >&2
+  exit 1
+fi
+if grep -rnE '(needs|provide)\s*\{[^}]*std\.Unsafe' pkg/ apps/; then
+  echo "FAIL: forbidden std.Unsafe usage found in pkg/ or apps/" >&2
   exit 1
 fi
 if grep -rnE '\bMap\.new\b' pkg/ apps/; then

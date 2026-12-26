@@ -39,12 +39,35 @@ fn find_flag_value(args: Vec<str>, flag: str) -> Option<str> {
     .None
 }
 
+fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+fn find_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("NITROX_BLOOD_BIN") is .Some(b) {
+        if !b.is_empty() { return b }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let local_bin = std.path.join(home, ".local/blood/blood")
+        let ok = try { std.sys.Fs.exists(local_bin)? } catch { _ => false }
+        if ok { return local_bin }
+    }
+    "blood"
+}
+
 fn first_positional(args: Vec<str>, start_idx: u64, default_val: str) -> str {
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
         if a.starts_with("--") {
-            i += 2
+            if a == "--no-compile" || a == "--dev" {
+                i += 1
+            } else {
+                i += 2
+            }
             continue
         }
         return a
@@ -130,8 +153,38 @@ fn build_runtime_app(
     app
 }
 
-pub fn cmd_build(dir: str, preset_override: Option<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random }
+fn print_build_summary(
+    cfg: nitrox.types.ResolvedConfig,
+    scanned: nitrox.types.ScannedProject,
+    desc: nitrox.presets.PresetDescriptor,
+    vfs_count: u64,
+    pre_count: u64,
+    art_count: u64,
+    compiled_server: str,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Nitrox build complete (${cfg.name})\n")?
+    std.sys.Stdio.write_out("  preset:      ${desc.canonical_name} (${desc.target_triple})\n")?
+    std.sys.Stdio.write_out("  routes:      ${scanned.routes.len()} HTTP, ${scanned.ws_routes.len()} WS\n")?
+    std.sys.Stdio.write_out("  generated:   ${vfs_count} virtual modules\n")?
+    std.sys.Stdio.write_out("  prerendered: ${pre_count} routes\n")?
+    std.sys.Stdio.write_out("  artifacts:   ${art_count} files in ${cfg.output_dir}\n")?
+    if !compiled_server.is_empty() {
+        std.sys.Stdio.write_out("  server:      $compiled_server\n")?
+    }
+    std.sys.Stdio.write_out("  preview:     ${desc.preview_cmd}\n")?
+}
+
+struct BuildStage {
+    cfg: nitrox.types.ResolvedConfig
+    scanned: nitrox.types.ScannedProject
+    desc: nitrox.presets.PresetDescriptor
+    vfs_count: u64
+    pre_count: u64
+    art_count: u64
+}
+
+fn run_build_stage(dir: str, preset_override: Option<str>) -> BuildStage
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
 {
     let cfg = nitrox.config.load_config(dir, false, preset_override)?
@@ -171,13 +224,91 @@ pub fn cmd_build(dir: str, preset_override: Option<str>) -> u8
     }?
 
     let desc = nitrox.presets.describe_preset(cfg.preset)
-    std.sys.Stdio.write_out("Nitrox build complete (${cfg.name})\n")?
-    std.sys.Stdio.write_out("  preset:      ${desc.canonical_name} (${desc.target_triple})\n")?
-    std.sys.Stdio.write_out("  routes:      ${scanned.routes.len()} HTTP, ${scanned.ws_routes.len()} WS\n")?
-    std.sys.Stdio.write_out("  generated:   ${vfs.len()} virtual modules\n")?
-    std.sys.Stdio.write_out("  prerendered: ${pre.routes.len()} routes\n")?
-    std.sys.Stdio.write_out("  artifacts:   ${artifacts.len()} files in ${cfg.output_dir}\n")?
-    std.sys.Stdio.write_out("  preview:     ${desc.preview_cmd}\n")?
+    BuildStage {
+        cfg
+        scanned
+        desc
+        vfs_count: vfs.len()
+        pre_count: pre.routes.len()
+        art_count: artifacts.len()
+    }
+}
+
+/// Runs scan, codegen, preset emission, asset copy, and prerender without invoking `blood build`.
+pub fn cmd_build_no_compile(dir: str, preset_override: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+{
+    let st = run_build_stage(dir, preset_override)?
+    print_build_summary(st.cfg, st.scanned, st.desc, st.vfs_count, st.pre_count, st.art_count, "")?
+    0u8
+}
+
+fn run_blood_build(cmd: std.sys.Command)
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero }
+{
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero { output } => {
+            if !output.stderr.is_empty() {
+                std.sys.Stdio.eprintln(output.stderr)
+            }
+            fail std.sys.Nonzero { output }
+        }
+        e => fail e
+    }
+}
+
+/// Full production build: scan + codegen + preset artifacts + prerender + compile standalone server binary / WASM module.
+pub fn cmd_build(dir: str, preset_override: Option<str>, dev_profile: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError, std.sys.Nonzero }
+{
+    let st = run_build_stage(dir, preset_override)?
+    let compiled_server = ""
+    if st.desc.emit_kind == "cdylib" {
+        let wasm_pkg = nitrox.codegen.emit_standalone_wasm_pkg(st.cfg, st.scanned)?
+        std.sys.Fs.make_dir_all(st.cfg.output_server_dir)?
+        let abs_out_dir = std.sys.Fs.resolve(st.cfg.output_server_dir)?
+        let out_wasm = std.path.join(abs_out_dir, "nitrox_edge.wasm")
+        let cmd = std.sys.command(find_blood_bin())
+        std.sys.arg(mut cmd, "build")
+        std.sys.arg(mut cmd, "nitrox.built.wasm.root")
+        std.sys.arg(mut cmd, "--target")
+        std.sys.arg(mut cmd, "wasm32-unknown-unknown")
+        std.sys.arg(mut cmd, "--emit")
+        std.sys.arg(mut cmd, "cdylib")
+        std.sys.arg(mut cmd, "--opt")
+        std.sys.arg(mut cmd, "z")
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, out_wasm)
+        std.sys.in_dir(mut cmd, wasm_pkg)
+        run_blood_build(cmd)?
+        compiled_server = std.path.join(st.cfg.output_server_dir, "nitrox_edge.wasm")
+    } else if st.desc.emit_kind == "exe" {
+        let server_pkg = nitrox.codegen.emit_standalone_native_server_pkg(st.cfg, st.scanned)?
+        std.sys.Fs.make_dir_all(st.cfg.output_server_dir)?
+        let abs_out_dir = std.sys.Fs.resolve(st.cfg.output_server_dir)?
+        let bin_name = if st.cfg.preset == .AwsLambda { "bootstrap" } else { "nitrox-server" }
+        let out_bin = std.path.join(abs_out_dir, bin_name)
+        let cmd = std.sys.command(find_blood_bin())
+        std.sys.arg(mut cmd, "build")
+        std.sys.arg(mut cmd, "nitrox.built.main")
+        if dev_profile {
+            std.sys.arg(mut cmd, "--dev")
+        } else {
+            std.sys.arg(mut cmd, "--release")
+        }
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, out_bin)
+        std.sys.in_dir(mut cmd, server_pkg)
+        run_blood_build(cmd)?
+        compiled_server = std.path.join(st.cfg.output_server_dir, bin_name)
+    }
+
+    print_build_summary(st.cfg, st.scanned, st.desc, st.vfs_count, st.pre_count, st.art_count, compiled_server)?
     0u8
 }
 
@@ -368,8 +499,8 @@ pub fn cmd_docs(topic: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoErro
 }
 
 pub fn main() -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random }
-    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError, nitrox.types.ParseError }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError, nitrox.types.ParseError, std.sys.Nonzero }
 {
     let args = std.os.args()
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
@@ -383,7 +514,15 @@ pub fn main() -> u8
     let cmd = args[0].clone()
     match cmd {
         "create" => cmd_create(first_positional(args, 1, "./nitrox-app"))?
-        "build" => cmd_build(first_positional(args, 1, "."), find_flag_value(args, "--preset"))?
+        "build" => {
+            let target_dir = first_positional(args, 1, ".")
+            let preset_opt = find_flag_value(args, "--preset")
+            if has_flag(args, "--no-compile") {
+                cmd_build_no_compile(target_dir, preset_opt)?
+            } else {
+                cmd_build(target_dir, preset_opt, has_flag(args, "--dev"))?
+            }
+        }
         "dev" => cmd_serve_or_dev(first_positional(args, 1, "."), true, find_flag_value(args, "--port"), find_flag_value(args, "--max-requests"))?
         "serve" | "start" | "preview" => cmd_serve_or_dev(first_positional(args, 1, "."), false, find_flag_value(args, "--port"), find_flag_value(args, "--max-requests"))?
         "fetch" | "curl" => {
