@@ -1,0 +1,121 @@
+namespace nitrox.cache
+
+fn cache_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8, 41u8, 42u8, 43u8, 44u8, 45u8])
+}
+
+test "ResponseCache enforces Fresh -> StaleRevalidate -> Miss, single-flight, and LRU cap" {
+    let policy = CachePolicy {
+        max_entries: 2
+        ttl_ns: 100
+        stale_ns: 200
+        retry_backoff_ns: 50
+    }
+    let c = ResponseCache.new(policy, cache_sip_key())
+    assert c.check_status("k1", 0) == .Miss
+    assert c.try_begin_load("k1")
+    // Second concurrent loader coalesced
+    assert !c.try_begin_load("k1")
+
+    c.put_response("k1", nitrox.types.Response.ok_text("v1"), 10)
+    assert c.check_status("k1", 50) == .Fresh
+    assert c.check_status("k1", 200) == .StaleRevalidate
+    assert c.check_status("k1", 400) == .Miss
+
+    // Negative cache backoff on failure
+    c.record_failure("k2", 100)
+    assert c.check_status("k2", 120) == .NegativeBackoff
+    assert c.check_status("k2", 160) == .Miss
+
+    // LRU eviction at max_entries=2
+    c.put_response("k2", nitrox.types.Response.ok_text("v2"), 200)
+    c.put_response("k3", nitrox.types.Response.ok_text("v3"), 210)
+    assert c.get_response("k1") is .None
+    assert c.get_response("k2") is .Some(_)
+    assert c.get_response("k3") is .Some(_)
+}
+
+// Finite-state model check via `pkg/verify`: proves single-flight invariant (inflight <= 1)
+// and cache validity across all reachable states.
+@derive(Copy, Eq, Hash, Show)
+struct CacheState {
+    inflight: u8
+    has_value: bool
+    stale: bool
+    backoff: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum CacheAction {
+    StartLoad
+    CompleteLoad
+    FailLoad
+    AgeToStale
+    Expire
+    Invalidate
+}
+
+@derive(Copy)
+struct SingleFlightModel {}
+
+impl verify.Named<CacheAction> for SingleFlightModel {
+    fn action_name(_m: SingleFlightModel, a: CacheAction) -> str {
+        match a {
+            .StartLoad => "start_load"
+            .CompleteLoad => "complete_load"
+            .FailLoad => "fail_load"
+            .AgeToStale => "age_to_stale"
+            .Expire => "expire"
+            .Invalidate => "invalidate"
+        }
+    }
+}
+
+impl verify.Model<CacheState, CacheAction> for SingleFlightModel {
+    fn init(_m: SingleFlightModel, mut out: Vec<CacheState>) {
+        out.push(CacheState { inflight: 0u8, has_value: false, stale: false, backoff: false })
+    }
+
+    fn actions(_m: SingleFlightModel, s: CacheState, mut out: Vec<CacheAction>) {
+        if s.inflight == 0u8 && !s.backoff && (!s.has_value || s.stale) {
+            out.push(.StartLoad)
+        }
+        if s.inflight == 1u8 {
+            out.push(.CompleteLoad)
+            out.push(.FailLoad)
+        }
+        if s.has_value && !s.stale {
+            out.push(.AgeToStale)
+        }
+        if s.has_value || s.backoff {
+            out.push(.Expire)
+            out.push(.Invalidate)
+        }
+    }
+
+    fn step(_m: SingleFlightModel, s: CacheState, a: CacheAction) -> Option<CacheState> {
+        match a {
+            .StartLoad => .Some(CacheState { inflight: s.inflight + 1u8, has_value: s.has_value, stale: s.stale, backoff: s.backoff })
+            .CompleteLoad => .Some(CacheState { inflight: 0u8, has_value: true, stale: false, backoff: false })
+            .FailLoad => .Some(CacheState { inflight: 0u8, has_value: s.has_value, stale: s.stale, backoff: true })
+            .AgeToStale => .Some(CacheState { inflight: s.inflight, has_value: true, stale: true, backoff: s.backoff })
+            .Expire => .Some(CacheState { inflight: s.inflight, has_value: false, stale: false, backoff: false })
+            .Invalidate => .Some(CacheState { inflight: 0u8, has_value: false, stale: false, backoff: false })
+        }
+    }
+
+    fn check(_m: SingleFlightModel, s: CacheState, mut broken: Vec<verify.FailureId>) {
+        if s.inflight > 1u8 {
+            broken.push(verify.FailureId.invariant("single_flight_bounded", move verify.FailureKind.Custom("inflight > 1")))
+        }
+        if s.stale && !s.has_value {
+            broken.push(verify.FailureId.invariant("stale_requires_value", move verify.FailureKind.Custom("stale without value")))
+        }
+    }
+}
+
+test "model check proves single-flight and SWR invariants via pkg/verify" {
+    let model = verify.spec<SingleFlightModel, CacheState, CacheAction>(SingleFlightModel {})
+    let report = model.try_explore(.{ name: "nitrox_cache_single_flight" })
+    assert report.verdict is verify.Proof.Proved { .. }
+}

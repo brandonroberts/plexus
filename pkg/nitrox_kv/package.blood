@@ -1,0 +1,8 @@
+Package {
+    name: "nitrox_kv"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+    ]
+    caps: [.Fs, .Net]
+    test_caps: [.Fs, .Net]
+}

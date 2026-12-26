@@ -1,0 +1,11 @@
+Package {
+    name: "nitrox_task"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+    caps: [.Clock]
+    test_caps: [.Clock]
+}

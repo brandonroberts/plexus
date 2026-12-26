@@ -1,0 +1,206 @@
+namespace nitrox.kv
+
+@derive(Copy, Eq, Show)
+pub enum KvError {
+    InvalidKey
+    IoFailed
+    ProtocolError
+}
+
+@derive(Copy, Eq, Show)
+pub enum KvDriverKind {
+    Memory
+    Fs
+    Redis
+    Http
+}
+
+pub fn KvDriverKind.parse(name: str) -> KvDriverKind {
+    match nitrox.types.ascii_lower(name.trim()) {
+        "fs" | "filesystem" | "wal" => .Fs
+        "redis" => .Redis
+        "http" | "cloudflare-kv" | "upstash" => .Http
+        _ => .Memory
+    }
+}
+
+/// Validates and normalizes a Nitro KV key (colon-delimited, rejects traversal `..` and NUL).
+pub fn normalize_key(raw: str) -> str fails { KvError } {
+    let cleaned = raw.trim().replace("/", ":")
+    while cleaned.starts_with(":") {
+        let tail: view str = cleaned[1..cleaned.len()]
+        cleaned = "$tail"
+    }
+    while cleaned.ends_with(":") {
+        let head: view str = cleaned[0..(cleaned.len() - 1)]
+        cleaned = "$head"
+    }
+    if cleaned.is_empty() || cleaned.contains("..") || cleaned.contains("\\") {
+        fail .InvalidKey
+    }
+    for i in 0..cleaned.len() {
+        if cleaned.byte(i) == 0u8 { fail .InvalidKey }
+    }
+    cleaned
+}
+
+fn key_to_fs_path(base_dir: str, norm_key: str) -> str {
+    let rel = norm_key.replace(":", "/")
+    std.path.join(base_dir, "$rel.kv")
+}
+
+/// Pure-Blood HashDoS-safe in-memory KV store (`std.SecureMap`).
+pub struct MemKv {
+    pub data: std.SecureMap<str, Vec<u8>>
+}
+
+pub fn MemKv.with_key(sip_key: std.crypto.SipKey) -> MemKv {
+    MemKv { data: std.SecureMap.with_key<str, Vec<u8>>(sip_key) }
+}
+
+pub fn MemKv.set_bytes(mut kv: MemKv, key: str, move val: Vec<u8>) fails { KvError } {
+    let nk = normalize_key(key)?
+    kv.data.insert(nk, move val)
+}
+
+pub fn MemKv.set_text(mut kv: MemKv, key: str, val: str) fails { KvError } {
+    kv.set_bytes(key, move std.bytes.of_str(val))?
+}
+
+pub fn MemKv.get_bytes(kv: MemKv, key: str) -> Option<Vec<u8>> fails { KvError } {
+    let nk = normalize_key(key)?
+    kv.data.get_cloned_str(nk)
+}
+
+pub fn MemKv.get_text(kv: MemKv, key: str) -> Option<str> fails { KvError, std.Malformed } {
+    match kv.get_bytes(key)? {
+        .Some(bs) => .Some(std.text.from_utf8(bs)?)
+        .None => .None
+    }
+}
+
+pub fn MemKv.has(kv: MemKv, key: str) -> bool fails { KvError } {
+    let nk = normalize_key(key)?
+    kv.data.contains_str(nk)
+}
+
+pub fn MemKv.remove(mut kv: MemKv, key: str) -> bool fails { KvError } {
+    let nk = normalize_key(key)?
+    kv.data.remove(nk) is .Some(_)
+}
+
+pub fn MemKv.keys_with_prefix(kv: MemKv, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = kv.data.keys()
+    for k in all {
+        if prefix.is_empty() || k.starts_with(prefix) {
+            out.push(k.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Crash-safe atomic filesystem KV store (uses `std.sys.Fs.write_atomic` so mid-write EIO
+/// never corrupts the previous value).
+pub fn fs_kv_set(base_dir: str, key: str, val: [u8])
+    needs { std.sys.Fs }
+    fails { KvError, std.sys.IoError }
+{
+    let nk = normalize_key(key)?
+    let full = key_to_fs_path(base_dir, nk)
+    let parent = try { std.path.parent(full)? } catch { _ => base_dir.clone() }
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.write_atomic(full, val)?
+}
+
+pub fn fs_kv_get(base_dir: str, key: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs }
+    fails { KvError, std.sys.IoError }
+{
+    let nk = normalize_key(key)?
+    let full = key_to_fs_path(base_dir, nk)
+    if !std.sys.Fs.exists(full)? { return .None }
+    .Some(std.sys.Fs.read(full)?)
+}
+
+/// Mount-table KV router supporting prefix mounts (`cache:*`, `data:*`) across Memory & Fs drivers.
+pub struct MountedKv {
+    pub mounts: Vec<nitrox.types.KvMountConfig>
+    pub mem: MemKv
+}
+
+pub fn MountedKv.new(mounts: Vec<nitrox.types.KvMountConfig>, sip_key: std.crypto.SipKey) -> MountedKv {
+    MountedKv { mounts: mounts.clone(), mem: MemKv.with_key(sip_key) }
+}
+
+fn resolve_mount(mounts: Vec<nitrox.types.KvMountConfig>, norm_key: str) -> Option<nitrox.types.KvMountConfig> {
+    let best: Option<nitrox.types.KvMountConfig> = .None
+    let best_len: u64 = 0
+    for m in mounts {
+        let prefix = "${m.mount_point}:"
+        if (norm_key == m.mount_point || norm_key.starts_with(prefix)) && m.mount_point.len() >= best_len {
+            best = .Some(m.clone())
+            best_len = m.mount_point.len()
+        }
+    }
+    best
+}
+
+pub fn MountedKv.set_bytes(mut kv: MountedKv, key: str, move val: Vec<u8>)
+    needs { std.sys.Fs }
+    fails { KvError, std.sys.IoError }
+{
+    let nk = normalize_key(key)?
+    if resolve_mount(kv.mounts, nk) is .Some(m) {
+        if KvDriverKind.parse(m.driver) == .Fs && !m.base_path.is_empty() {
+            fs_kv_set(m.base_path, nk, val.view_of())?
+            return
+        }
+    }
+    kv.mem.set_bytes(nk, move val)?
+}
+
+pub fn MountedKv.get_bytes(kv: MountedKv, key: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs }
+    fails { KvError, std.sys.IoError }
+{
+    let nk = normalize_key(key)?
+    if resolve_mount(kv.mounts, nk) is .Some(m) {
+        if KvDriverKind.parse(m.driver) == .Fs && !m.base_path.is_empty() {
+            return fs_kv_get(m.base_path, nk)?
+        }
+    }
+    kv.mem.get_bytes(nk)?
+}
+
+/// RESP2 encoder for Redis KV commands (`GET`, `SET`, `DEL`, `KEYS`).
+pub fn encode_resp_command(args: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str("*${args.len()}\r\n")
+    for a in args {
+        let bs = std.bytes.of_str(a)
+        out.push_byte(36u8)
+        out.push_u64(bs.len())
+        out.push_str("\r\n")
+        out.push_bytes(bs.view_of())
+        out.push_str("\r\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn parse_resp_bulk_or_simple(raw: str) -> Option<str> fails { KvError } {
+    if raw.starts_with("+") {
+        let tail: view str = raw[1..raw.len()]
+        return .Some("$tail".trim())
+    }
+    if raw.starts_with("$-1") {
+        return .None
+    }
+    if raw.starts_with("$") {
+        let crlf = try { raw.find("\r\n")? } catch { _ => fail .ProtocolError }
+        let body: view str = raw[(crlf + 2)..raw.len()]
+        return .Some("$body".trim())
+    }
+    fail .ProtocolError
+}
