@@ -332,7 +332,11 @@ flowchart LR
 
 ---
 
-## 9. Current Status & Next Step
+## 9. Completion Status (Phases 0–7 Delivered)
 
-- **Repository:** `https://github.com/brandonroberts/nitrox` (private) — Phase 0 toolchain, CI, and both feasibility spikes are complete and verified.
-- **Next Milestone:** **Phase 1 — `pkg/nitrox_types`, `pkg/nitrox_config`, `pkg/nitrox_scan`, and `pkg/nitrox_router`** (with deterministic `MemFs` unit tests, `std.Tape` property tests, and `@budget(max_heap_allocs: 0)` static-route lookup verification).
+- **Repository:** `https://github.com/brandonroberts/nitrox` (private, `main`) — **All Phases 0–7 implemented and verified.**
+- **Packages Delivered (16 workspace members + 2 Phase 0 spikes):** `pkg/nitrox_types`, `pkg/nitrox_config`, `pkg/nitrox_scan`, `pkg/nitrox_router`, `pkg/nitrox_assets`, `pkg/nitrox_codegen`, `pkg/nitrox_runtime`, `pkg/nitrox_kv`, `pkg/nitrox_cache`, `pkg/nitrox_db`, `pkg/nitrox_task`, `pkg/nitrox_trace`, `pkg/nitrox_dev`, `pkg/nitrox_prerender`, `pkg/nitrox_presets` (all 28 presets + WASM Edge ABI + SSR Service Bridge), and `apps/nitrox` (all 10 CLI commands).
+- **Verified Results (`./scripts/verify-phase7.sh` + `./spikes/verify-all.sh`):**
+  - Security audit: **0** `allow_ffi`, **0** `Ffi` blocks in `pkg/`/`apps/`, **0** `std.Unsafe`, **0** unseeded `Map.new`.
+  - Tests: **44/44** passing (`blood test`), **32-seed** property tests passing (`blood test --seeds 0:32`), **`@budget(max_heap_allocs: 0)`** static route proof, **`SimDisk`/`SimFs`** EIO fault-injection proof, and **3 `pkg/verify` finite-state proofs** (`nitrox_cache`, `nitrox_task`, `nitrox_dev`).
+  - Binaries & Performance: **934.3 KiB** native CLI (`3.42 ms` cold start, `3.05 ms` `nitrox fetch`), **16.6 KiB gzip** freestanding WASM edge module + **1,045 B gzip** Web Fetch shim (`1.47 ms` cold instantiate, `39.3 µs/req` warm round-trip), **10/10** live TCP HTTP/1.1 Nitro v3 parity assertions passing.
