@@ -1,0 +1,13 @@
+Package {
+    name: "nitrox_dev"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_codegen", caps: [.Fs] },
+        Dep { name: "nitrox_runtime", caps: [.Net, .Clock, .Random, .Fs] },
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+    caps: [.Fs, .Net, .Clock, .Process, .Random]
+    test_caps: [.Fs, .Net, .Clock, .Process, .Random]
+}

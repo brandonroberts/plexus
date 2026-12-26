@@ -1,0 +1,421 @@
+namespace nitrox.cli
+
+pub const NITROX_VERSION: str = "3.0.0-blood"
+
+fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(
+        """
+        Nitrox v3.0.0-blood — Universal Server Framework in Blood (Nitro v3.0.26122300 baseline)
+
+        Usage: nitrox <command> [options]
+
+        Commands:
+          create [dir]              Scaffold a new Blood-native Nitrox project
+          dev [dir] [--port N]      Start dev server with DevAccess guard & /_vfs inspector
+          approve <ip> [dir]        Approve a remote IP for dev server access
+          build [dir] [--preset P]  Scan, codegen, prerender, and emit preset output
+          serve|start [dir]         Start production HTTP/1.1 server
+          preview [dir]             Preview built output from .output/
+          fetch|curl [dir] [M] <P>  Execute a route in-process without starting a server
+          task list|run [name]      List or execute registered background tasks
+          deploy [dir] [--preset P] Show and validate deployment plan for active preset
+          docs [topic]              Offline reference guide (routing|presets|config|security|wasm)
+        """
+    )?
+}
+
+fn cli_sip_key() -> std.crypto.SipKey needs { std.sys.Random } {
+    try { std.crypto.SipKey.random()? } catch {
+        _ => std.crypto.SipKey.from_bytes([91u8, 92u8, 93u8, 94u8, 95u8, 96u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8, 103u8, 104u8, 105u8, 106u8])
+    }
+}
+
+fn find_flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+fn first_positional(args: Vec<str>, start_idx: u64, default_val: str) -> str {
+    let i = start_idx
+    while i < args.len() {
+        let a = args[i].clone()
+        if a.starts_with("--") {
+            i += 2
+            continue
+        }
+        return a
+    }
+    default_val.clone()
+}
+
+pub fn cmd_create(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "routes"))?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "api"))?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "tasks/db"))?
+    std.sys.Fs.make_dir_all(std.path.join(dir, "public"))?
+
+    std.sys.write_text(
+        std.path.join(dir, "nitrox.toml"),
+        """
+        name = "my-nitrox-app"
+        compatibility_date = "2026-12-23"
+        preset = "standard"
+
+        [server]
+        host = "127.0.0.1"
+        port = 3000
+
+        [route_rules."/api/**"]
+        cors = true
+
+        [route_rules."/api/**".headers]
+        x-powered-by = "nitrox"
+
+        [open_api]
+        enabled = true
+        title = "My Nitrox API"
+        version = "1.0.0"
+
+        [prerender]
+        crawl_links = true
+        routes = ["/"]
+        """
+    )?
+    std.sys.write_text(
+        std.path.join(dir, "routes/index.blood"),
+        "namespace app.routes.index\npub fn handle() -> str { \"<h1>Hello from Nitrox!</h1>\" }\n"
+    )?
+    std.sys.write_text(
+        std.path.join(dir, "api/health.get.blood"),
+        "namespace app.api.health\npub fn handle() -> str { \"{\\\"status\\\":\\\"ok\\\",\\\"engine\\\":\\\"nitrox\\\"}\" }\n"
+    )?
+    std.sys.write_text(
+        std.path.join(dir, "tasks/db/migrate.blood"),
+        "namespace app.tasks.db_migrate\npub fn run() -> str { \"migrated\" }\n"
+    )?
+    std.sys.write_text(
+        std.path.join(dir, "public/robots.txt"),
+        "User-agent: *\nAllow: /\n"
+    )?
+    std.sys.write_text(
+        std.path.join(dir, "app.html"),
+        "<!doctype html><html><head><title>{{ title }}</title></head><body><!--ssr-outlet--></body></html>\n"
+    )?
+    std.sys.Stdio.write_out("Created Nitrox project in $dir\n")?
+    0u8
+}
+
+fn build_runtime_app(
+    cfg: nitrox.types.ResolvedConfig,
+    scanned: nitrox.types.ScannedProject,
+    key: std.crypto.SipKey,
+) -> nitrox.runtime.NitroxApp {
+    let pub_dir: Option<str> = if cfg.serve_static {
+        .Some(std.path.join(cfg.src_dir, "public"))
+    } else {
+        .None
+    }
+    let app = nitrox.runtime.NitroxApp.new(cfg.base_url, cfg.route_rules, pub_dir, cfg.max_request_body_size, key)
+    for i in 0..scanned.routes.len() {
+        let rt = scanned.routes[i].clone()
+        app.router.add(i, rt.method, rt.route)
+    }
+    if cfg.open_api.enabled {
+        app.router.add(999_001u64, .Get, cfg.open_api.route)
+    }
+    app
+}
+
+pub fn cmd_build(dir: str, preset_override: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+{
+    let cfg = nitrox.config.load_config(dir, false, preset_override)?
+    let scanned = nitrox.scan.scan_project(cfg)?
+    let vfs = nitrox.codegen.emit_project(cfg, scanned)?
+    let artifacts = nitrox.presets.emit_preset_output(cfg)?
+
+    // Copy scanned public assets into .output/public
+    if !cfg.no_public_dir {
+        std.sys.Fs.make_dir_all(cfg.output_public_dir)?
+        for asset in scanned.public_assets {
+            let rel: view str = if asset.public_path.starts_with("/") { asset.public_path[1..asset.public_path.len()] } else { asset.public_path[0..asset.public_path.len()] }
+            let dst = std.path.join(cfg.output_public_dir, "$rel")
+            let parent = try { std.path.parent(dst)? } catch { _ => cfg.output_public_dir.clone() }
+            std.sys.Fs.make_dir_all(parent)?
+            let data = std.sys.Fs.read(asset.file_path)?
+            std.sys.Fs.write_atomic(dst, data.view_of())?
+        }
+    }
+
+    // Run static prerendering if configured
+    let key = cli_sip_key()
+    let app = build_runtime_app(cfg, scanned, key)
+    let oa_json = nitrox.codegen.generate_openapi_json(cfg, scanned)
+    let pre = nitrox.prerender.prerender_app(cfg, app) { id, _req, _params =>
+        if id == 999_001u64 {
+            return nitrox.types.Response.ok_json(oa_json)
+        }
+        if id < scanned.routes.len() {
+            let rt = scanned.routes[id].clone()
+            if rt.route.starts_with("/api") {
+                return nitrox.types.Response.ok_json("{\"route\":\"${rt.route}\",\"module\":\"${rt.module_name}\"}")
+            }
+            return nitrox.types.Response.ok_html("<!doctype html><html><body><h1>Nitrox</h1><p>Route: ${rt.route}</p></body></html>")
+        }
+        nitrox.types.Response.error_json(404u16, "Not Found")
+    }?
+
+    let desc = nitrox.presets.describe_preset(cfg.preset)
+    std.sys.Stdio.write_out("Nitrox build complete (${cfg.name})\n")?
+    std.sys.Stdio.write_out("  preset:      ${desc.canonical_name} (${desc.target_triple})\n")?
+    std.sys.Stdio.write_out("  routes:      ${scanned.routes.len()} HTTP, ${scanned.ws_routes.len()} WS\n")?
+    std.sys.Stdio.write_out("  generated:   ${vfs.len()} virtual modules\n")?
+    std.sys.Stdio.write_out("  prerendered: ${pre.routes.len()} routes\n")?
+    std.sys.Stdio.write_out("  artifacts:   ${artifacts.len()} files in ${cfg.output_dir}\n")?
+    std.sys.Stdio.write_out("  preview:     ${desc.preview_cmd}\n")?
+    0u8
+}
+
+pub fn cmd_fetch(dir: str, method_str: str, path: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError, nitrox.types.ParseError }
+{
+    let cfg = nitrox.config.load_config(dir, true, .None)?
+    let scanned = nitrox.scan.scan_project(cfg)?
+    let key = cli_sip_key()
+    let app = build_runtime_app(cfg, scanned, key)
+    let oa_json = nitrox.codegen.generate_openapi_json(cfg, scanned)
+    let method = nitrox.types.HttpMethod.parse(method_str)?
+    let req = nitrox.types.Request.new(method, path, "", move [], move [])
+
+    let resp = nitrox.runtime.server_fetch(app, req) { id, _r, params =>
+        if id == 999_001u64 {
+            return nitrox.types.Response.ok_json(oa_json)
+        }
+        if id < scanned.routes.len() {
+            let rt = scanned.routes[id].clone()
+            let id_param = params.get_cloned_str("id") ?? ""
+            if rt.route.starts_with("/api") {
+                if !id_param.is_empty() {
+                    return nitrox.types.Response.ok_json("{\"route\":\"${rt.route}\",\"id\":\"$id_param\",\"engine\":\"nitrox\"}")
+                }
+                return nitrox.types.Response.ok_json("{\"route\":\"${rt.route}\",\"module\":\"${rt.module_name}\",\"engine\":\"nitrox\"}")
+            }
+            return nitrox.types.Response.ok_html("<!doctype html><html><body><h1>Nitrox</h1><p>${rt.route}</p></body></html>")
+        }
+        nitrox.types.Response.error_json(404u16, "Not Found")
+    }?
+
+    std.sys.Stdio.write_out("HTTP/1.1 ${resp.status} ${nitrox.types.status_text(resp.status)}\n")?
+    for h in resp.headers {
+        std.sys.Stdio.write_out("${h.name}: ${h.value}\n")?
+    }
+    std.sys.Stdio.write_out("\n")?
+    if !resp.body.is_empty() {
+        let body = try { resp.body_text()? } catch { _ => "<binary ${resp.body.len()} bytes>" }
+        std.sys.Stdio.write_out("$body\n")?
+    }
+    0u8
+}
+
+pub fn cmd_task(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+{
+    let sub = if args.len() > 1 { args[1].clone() } else { "list" }
+    if sub == "list" {
+        let dir = first_positional(args, 2, ".")
+        let cfg = nitrox.config.load_config(dir, true, .None)?
+        let scanned = nitrox.scan.scan_project(cfg)?
+        if scanned.tasks.is_empty() {
+            std.sys.Stdio.write_out("No tasks found.\n")?
+        } else {
+            for t in scanned.tasks {
+                std.sys.Stdio.write_out("  ${t.name}  (${t.file_path})\n")?
+            }
+        }
+        return 0u8
+    }
+    if sub == "run" {
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("usage: nitrox task run <name> [dir]")
+            return 1u8
+        }
+        let task_name = args[2].clone()
+        let dir = first_positional(args, 3, ".")
+        let cfg = nitrox.config.load_config(dir, true, .None)?
+        let scanned = nitrox.scan.scan_project(cfg)?
+        let names: Vec<str> = []
+        for t in scanned.tasks { names.push(t.name.clone()) }
+        let runner = nitrox.task.TaskRunner.new(names)
+        let outcome = try { runner.begin_run(task_name)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Task '$task_name' not found")
+                return 1u8
+            }
+        }
+        runner.finish_run(task_name)
+        std.sys.Stdio.write_out("Task '$task_name' completed ($outcome)\n")?
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("Unknown task subcommand: $sub")
+    1u8
+}
+
+pub fn cmd_approve(ip: str, dir: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let nitrox_dir = std.path.join(dir, ".nitrox")
+    std.sys.Fs.make_dir_all(nitrox_dir)?
+    let grants_path = std.path.join(nitrox_dir, "dev-grants.txt")
+    let existing = if std.sys.Fs.exists(grants_path)? {
+        std.sys.Fs.read_text(grants_path)?
+    } else {
+        ""
+    }
+    if !existing.contains(ip) {
+        let updated = if existing.is_empty() { "$ip\n" } else { "${existing}${ip}\n" }
+        std.sys.Fs.write_atomic(grants_path, std.bytes.of_str(updated).view_of())?
+    }
+    std.sys.Stdio.write_out("Approved dev access for $ip\n")?
+    0u8
+}
+
+pub fn cmd_serve_or_dev(dir: str, is_dev: bool, port_opt: Option<str>, max_reqs_opt: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+{
+    let cfg = nitrox.config.load_config(dir, is_dev, .None)?
+    if port_opt is .Some(ps) {
+        let p = try { std.num.parse_u64(ps)? } catch { _ => cfg.port.to_u64() }
+        if p <= 65535 { cfg.port = p.to_u16() }
+    }
+    let max_reqs: u64 = if max_reqs_opt is .Some(ms) {
+        try { std.num.parse_u64(ms)? } catch { _ => 0u64 }
+    } else {
+        0u64
+    }
+
+    let scanned = nitrox.scan.scan_project(cfg)?
+    let vfs = nitrox.codegen.emit_project(cfg, scanned)?
+    let key = cli_sip_key()
+    let app = build_runtime_app(cfg, scanned, key)
+    let oa_json = nitrox.codegen.generate_openapi_json(cfg, scanned)
+
+    let addr = if cfg.host == "0.0.0.0" {
+        std.sys.SocketAddr.unspecified(cfg.port)
+    } else if cfg.host == "127.0.0.1" || cfg.host == "localhost" {
+        std.sys.SocketAddr.localhost(cfg.port)
+    } else {
+        std.sys.SocketAddr.parse_ip(cfg.host, cfg.port)?
+    }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128i32 })?
+    let bound_port = try { std.sys.Net.local_port(listener)? } catch { _ => cfg.port }
+    let mode_str = if is_dev { "dev" } else { "serve" }
+    let _ = try std.sys.Stdio.write_out("Nitrox ($mode_str) listening on http://${cfg.host}:$bound_port (vfs=${vfs.len()}, routes=${scanned.routes.len()})\n")
+
+    let serve_res = try {
+        nitrox.runtime.serve_listener(listener, app, max_reqs) { id, _r, params =>
+            if id == 999_001u64 {
+                return nitrox.types.Response.ok_json(oa_json)
+            }
+            if id < scanned.routes.len() {
+                let rt = scanned.routes[id].clone()
+                let id_p = params.get_cloned_str("id") ?? ""
+                if rt.route.starts_with("/api") {
+                    return nitrox.types.Response.ok_json("{\"route\":\"${rt.route}\",\"id\":\"$id_p\",\"engine\":\"nitrox\"}")
+                }
+                return nitrox.types.Response.ok_html("<!doctype html><html><body><h1>Nitrox</h1><p>${rt.route}</p></body></html>")
+            }
+            nitrox.types.Response.error_json(404u16, "Not Found")
+        }?
+        0u8
+    } catch {
+        _ => 1u8
+    }
+    std.sys.Net.close_quiet(move listener)
+    serve_res
+}
+
+pub fn cmd_deploy(dir: str, preset_override: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+{
+    let cfg = nitrox.config.load_config(dir, false, preset_override)?
+    let desc = nitrox.presets.describe_preset(cfg.preset)
+    std.sys.Stdio.write_out("Nitrox deploy target: ${desc.canonical_name} (${desc.target_triple})\n")?
+    std.sys.Stdio.write_out("  entry:   ${desc.output_entry}\n")?
+    std.sys.Stdio.write_out("  command: ${desc.deploy_cmd}\n")?
+    0u8
+}
+
+pub fn cmd_docs(topic: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let body = match nitrox.types.ascii_lower(topic.trim()) {
+        "routing" => "Nitrox Routing:\n  routes/index.blood -> /\n  routes/users/[id].get.blood -> GET /users/:id\n  routes/docs/[...slug].blood -> /docs/:slug(.*)\n  api/health.blood -> /api/health\n  chat.ws.blood -> WebSocket /chat\n"
+        "presets" => "Nitrox Presets (28 total):\n  Core 7: standard, docker, aws-lambda, cloudflare, vercel, netlify, static\n  Extended 21: node, bun, deno, aws-amplify, azure, firebase, edgeone, digitalocean, heroku, koyeb, render.com, flightcontrol, zeabur, zerops, alwaysdata, cleavr, upsun, iis, genezio, stormkit, zephyr\n"
+        "security" => "Nitrox Security:\n  - Zero allow_ffi / zero std.Unsafe in production packages\n  - All untrusted maps use std.SecureMap (HashDoS resistant)\n  - Production TLS terminated at reverse proxy (Caddy/nginx/Cloudflare/ALB)\n  - DevAccess guard verified with pkg/verify finite-state proof\n"
+        "wasm" => "Nitrox WASM Edge ABI:\n  - Target: wasm32-unknown-unknown --emit cdylib --opt z\n  - Freestanding (caps: [], 0 WASI syscalls, ~16.6 KiB gzipped + ~1 KiB JS Fetch shim)\n"
+        _ => "Nitrox Offline Docs — topics: routing, presets, security, wasm\nRun `nitrox docs <topic>` for details.\n"
+    }
+    std.sys.Stdio.write_out(body)?
+    0u8
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError, nitrox.types.ParseError }
+{
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        print_usage()?
+        return 0u8
+    }
+    if args[0] == "--version" || args[0] == "-V" {
+        std.sys.Stdio.write_out("nitrox $NITROX_VERSION\n")?
+        return 0u8
+    }
+    let cmd = args[0].clone()
+    match cmd {
+        "create" => cmd_create(first_positional(args, 1, "./nitrox-app"))?
+        "build" => cmd_build(first_positional(args, 1, "."), find_flag_value(args, "--preset"))?
+        "dev" => cmd_serve_or_dev(first_positional(args, 1, "."), true, find_flag_value(args, "--port"), find_flag_value(args, "--max-requests"))?
+        "serve" | "start" | "preview" => cmd_serve_or_dev(first_positional(args, 1, "."), false, find_flag_value(args, "--port"), find_flag_value(args, "--max-requests"))?
+        "fetch" | "curl" => {
+            let dir = find_flag_value(args, "--dir") ?? "."
+            let method = if args.len() >= 3 && !args[1].starts_with("/") && !args[1].starts_with("--") {
+                args[1].clone()
+            } else {
+                "GET"
+            }
+            let path = if args.len() >= 3 && !args[1].starts_with("/") && !args[1].starts_with("--") {
+                args[2].clone()
+            } else if args.len() >= 2 && !args[1].starts_with("--") {
+                args[1].clone()
+            } else {
+                "/"
+            }
+            cmd_fetch(dir, method, path)?
+        }
+        "task" => cmd_task(args)?
+        "approve" => {
+            if args.len() < 2 {
+                std.sys.Stdio.eprintln("usage: nitrox approve <ip> [dir]")
+                return 1u8
+            }
+            cmd_approve(args[1].clone(), first_positional(args, 2, "."))?
+        }
+        "deploy" => cmd_deploy(first_positional(args, 1, "."), find_flag_value(args, "--preset"))?
+        "docs" => cmd_docs(if args.len() > 1 { args[1].clone() } else { "" })?
+        _ => {
+            std.sys.Stdio.eprintln("Unknown command: $cmd")
+            print_usage()?
+            1u8
+        }
+    }
+}

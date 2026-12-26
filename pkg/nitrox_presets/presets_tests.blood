@@ -1,0 +1,99 @@
+namespace nitrox.presets
+
+fn make_preset_cfg(p: nitrox.types.PresetId) -> nitrox.types.ResolvedConfig {
+    let redir = nitrox.types.RouteRule.empty("/old")
+    redir.redirect_to = .Some("/new")
+    redir.redirect_status = 301u16
+
+    let hdr = nitrox.types.RouteRule.empty("/api/**")
+    hdr.headers.push(nitrox.types.Header.new("x-nitrox", "1"))
+
+    nitrox.types.ResolvedConfig {
+        name: "nitrox-demo"
+        root_dir: "/demo"
+        src_dir: "/demo"
+        build_dir: "/demo/.nitrox"
+        output_dir: "/demo/.output"
+        output_server_dir: "/demo/.output/server"
+        output_public_dir: "/demo/.output/public"
+        base_url: "/"
+        dev: false
+        preset: p
+        compatibility_date: nitrox.types.CompatDate.default()
+        host: "0.0.0.0"
+        port: 3000u16
+        max_request_body_size: 1024
+        serve_static: true
+        compress_public_assets: true
+        no_public_dir: false
+        shutdown_timeout_ms: 5000
+        route_rules: [redir, hdr]
+        runtime_config: []
+        kv_mounts: []
+        databases: []
+        scheduled_tasks: []
+        services: []
+        prerender: nitrox.types.PrerenderConfig.default()
+        tracing: nitrox.types.TracingConfig.default()
+        open_api: nitrox.types.OpenApiConfig.default()
+        dev_access: nitrox.types.DevAccessConfig.default()
+        scan_dirs: ["/demo"]
+        server_entry: .None
+        renderer_template: .None
+        error_handler: .None
+    }
+}
+
+test "all 28 public presets have complete descriptors and emit clean artifacts under MemFs" {
+    let all = all_public_presets()
+    assert all.len() == 28
+
+    for p in all {
+        provide { std.sys.MemFs } {
+            let desc = describe_preset(p)
+            assert !desc.canonical_name.is_empty()
+            assert !desc.output_entry.is_empty()
+            let cfg = make_preset_cfg(p)
+            let emitted = emit_preset_output(cfg)?
+            assert !emitted.is_empty()
+            assert std.sys.Fs.exists("/demo/.output/nitro.json")?
+        }
+    }
+}
+
+test "Core 7 presets emit exact Cloudflare, Vercel v3, Netlify, Docker, AWS Lambda, and TLS proxy outputs" {
+    provide { std.sys.MemFs } {
+        let _ = emit_preset_output(make_preset_cfg(.Cloudflare))?
+        let wj = std.sys.Fs.read_text("/demo/.output/wrangler.json")?
+        assert wj.contains("2026-12-23")
+        assert std.sys.Fs.exists("/demo/.output/server/_nitrox_wasm_shim.mjs")?
+    }
+    provide { std.sys.MemFs } {
+        let _ = emit_preset_output(make_preset_cfg(.Vercel))?
+        let vc = std.sys.Fs.read_text("/demo/.output/.vercel/output/config.json")?
+        assert vc.contains("\"version\":3")
+        assert vc.contains("\"Location\":\"/new\"")
+        assert vc.contains("\"handle\":\"filesystem\"")
+    }
+    provide { std.sys.MemFs } {
+        let _ = emit_preset_output(make_preset_cfg(.Docker))?
+        let df = std.sys.Fs.read_text("/demo/.output/Dockerfile")?
+        assert df.contains("distroless/static-debian12")
+    }
+    provide { std.sys.MemFs } {
+        let _ = emit_preset_output(make_preset_cfg(.AwsLambda))?
+        let sam = std.sys.Fs.read_text("/demo/.output/template.yaml")?
+        assert sam.contains("provided.al2023")
+    }
+    provide { std.sys.MemFs } {
+        let _ = emit_preset_output(make_preset_cfg(.Standard))?
+        assert std.sys.Fs.exists("/demo/.output/tls-proxy/Caddyfile")?
+        assert std.sys.Fs.exists("/demo/.output/tls-proxy/nginx.conf")?
+    }
+}
+
+test "parse_http_upstream handles host:port and default port 80" {
+    assert parse_http_upstream("http://127.0.0.1:5173") == .Some(("127.0.0.1", 5173u16))
+    assert parse_http_upstream("http://localhost:4000/ssr") == .Some(("localhost", 4000u16))
+    assert parse_http_upstream("http://ssr.internal") == .Some(("ssr.internal", 80u16))
+}

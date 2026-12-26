@@ -1,0 +1,197 @@
+namespace nitrox.prerender
+
+@derive(Eq, Show)
+pub struct PrerenderedRoute {
+    pub route: str
+    pub file_path: str
+    pub status: u16
+    pub bytes: u64
+    pub compressed: bool
+}
+
+@derive(Eq, Show)
+pub struct PrerenderReport {
+    pub routes: Vec<PrerenderedRoute>
+    pub skipped: Vec<str>
+    pub errors: Vec<str>
+}
+
+/// Extracts internal root-relative links (`href="/..."`) from HTML `<a ...>` and `<link ...>` tags.
+pub fn extract_html_links(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pos: u64 = 0
+    while pos < html.len() {
+        let found = try { html.find_from("href=", pos)? } catch { _ => break }
+        let after = found + 5
+        if after >= html.len() { break }
+        let quote = html.byte(after)
+        if quote != 34u8 && quote != 39u8 {
+            pos = after
+            continue
+        }
+        let start = after + 1
+        let end = start
+        while end < html.len() && html.byte(end) != quote {
+            end += 1
+        }
+        if end > start && end < html.len() {
+            let raw_v: view str = html[start..end]
+            let link = "$raw_v".trim()
+            if link.starts_with("/") && !link.starts_with("//") {
+                // Strip query and fragment
+                let clean = link.clone()
+                let q = try { clean.find("?")? } catch { _ => clean.len() }
+                if q < clean.len() {
+                    let cv: view str = clean[0..q]
+                    clean = "$cv"
+                }
+                let hash = try { clean.find("#")? } catch { _ => clean.len() }
+                if hash < clean.len() {
+                    let hv: view str = clean[0..hash]
+                    clean = "$hv"
+                }
+                if !clean.is_empty() && !out.contains(clean) {
+                    out.push(clean)
+                }
+            }
+        }
+        pos = end + 1
+    }
+    out
+}
+
+pub fn matches_ignore_pattern(route: str, patterns: Vec<str>) -> bool {
+    for pat in patterns {
+        let p = pat.trim()
+        if p.is_empty() { continue }
+        if p == route { return true }
+        if p.ends_with("/**") && p.len() > 3 {
+            let base: view str = p[0..(p.len() - 3)]
+            let b = "$base"
+            if route == b || route.starts_with("$b/") { return true }
+        } else if p.ends_with("*") && p.len() > 1 {
+            let pre: view str = p[0..(p.len() - 1)]
+            if route.starts_with("$pre") { return true }
+        }
+    }
+    false
+}
+
+/// Maps a prerendered URL path + Content-Type to its output file path under `public_dir`.
+pub fn format_prerender_file(public_dir: str, route: str, content_type: str) -> str {
+    if route == "/" || route.is_empty() {
+        return std.path.join(public_dir, "index.html")
+    }
+    let rel_v: view str = if route.starts_with("/") { route[1..route.len()] } else { route[0..route.len()] }
+    let rel = "$rel_v"
+    if rel.ends_with("/") {
+        return std.path.join(public_dir, "${rel}index.html")
+    }
+    // If route has a file extension (e.g. `.json`, `.xml`, `.txt`) or non-HTML content type, write directly
+    let last_slash = 0u64
+    let has_dot_in_leaf = false
+    for i in 0..rel.len() {
+        if rel.byte(i) == 47u8 { last_slash = i + 1 }
+    }
+    for i in last_slash..rel.len() {
+        if rel.byte(i) == 46u8 { has_dot_in_leaf = true }
+    }
+    if has_dot_in_leaf || !nitrox.types.ascii_lower(content_type).contains("text/html") {
+        std.path.join(public_dir, rel)
+    } else {
+        std.path.join(public_dir, "$rel/index.html")
+    }
+}
+
+/// Prerenders configured routes + `routeRules` with `prerender = true`, optionally crawling HTML links,
+/// writing outputs atomically to `cfg.output_public_dir` with optional gzip compression.
+pub fn prerender_app(
+    cfg: nitrox.types.ResolvedConfig,
+    app: nitrox.runtime.NitroxApp,
+    dispatch_route: |u64, nitrox.types.Request, std.SecureMap<str, str>| -> nitrox.types.Response,
+) -> PrerenderReport
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let report = PrerenderReport { routes: [], skipped: [], errors: [] }
+    if cfg.no_public_dir { return report }
+
+    let queue: Vec<str> = []
+    for r in cfg.prerender.routes {
+        if !queue.contains(r) { queue.push(r.clone()) }
+    }
+    for rr in cfg.route_rules {
+        if rr.prerender == .Some(true) && !rr.pattern.contains("*") {
+            if !queue.contains(rr.pattern) { queue.push(rr.pattern.clone()) }
+        }
+    }
+    if queue.is_empty() && cfg.prerender.crawl_links {
+        queue.push("/")
+    }
+    if queue.is_empty() { return report }
+
+    std.sys.Fs.make_dir_all(cfg.output_public_dir)?
+    let visited: Vec<str> = []
+    let qi: u64 = 0
+
+    while qi < queue.len() {
+        let route = queue[qi].clone()
+        qi += 1
+        if visited.contains(route) { continue }
+        visited.push(route.clone())
+
+        if matches_ignore_pattern(route, cfg.prerender.ignore) {
+            report.skipped.push(route)
+            continue
+        }
+
+        let resp = nitrox.runtime.server_fetch(app, nitrox.types.Request.get(route), dispatch_route)?
+        if resp.status >= 400u16 {
+            report.errors.push("$route -> HTTP ${resp.status}")
+            continue
+        }
+
+        let ct = resp.header("content-type") ?? "text/html; charset=utf-8"
+        let out_file = format_prerender_file(cfg.output_public_dir, route, ct)
+        let parent = try { std.path.parent(out_file)? } catch { _ => cfg.output_public_dir.clone() }
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.write_atomic(out_file, resp.body.view_of())?
+
+        let did_compress = false
+        if cfg.compress_public_assets && resp.body.len() >= 128 {
+            let gz = nitrox.assets.gzip_compress(resp.body.view_of())
+            if gz.len() < resp.body.len() {
+                std.sys.Fs.write_atomic("${out_file}.gz", gz.view_of())?
+                did_compress = true
+            }
+        }
+
+        // Crawl links from HTML body + X-Nitro-Prerender header
+        if cfg.prerender.crawl_links && nitrox.types.ascii_lower(ct).contains("text/html") {
+            let html = try { resp.body_text()? } catch { _ => "" }
+            for link in extract_html_links(html) {
+                if !visited.contains(link) && !queue.contains(link) {
+                    queue.push(link.clone())
+                }
+            }
+        }
+        if resp.header("x-nitro-prerender") is .Some(extra) {
+            for item in extra.split(",") {
+                let t = item.trim()
+                if t.starts_with("/") && !visited.contains(t) && !queue.contains(t) {
+                    queue.push(t)
+                }
+            }
+        }
+
+        report.routes.push(PrerenderedRoute {
+            route
+            file_path: out_file
+            status: resp.status
+            bytes: resp.body.len()
+            compressed: did_compress
+        })
+    }
+
+    report
+}

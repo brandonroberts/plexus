@@ -1,0 +1,10 @@
+Package {
+    name: "nitrox_presets"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_codegen", caps: [.Fs] },
+        Dep { name: "nitrox_runtime", caps: [.Net, .Clock, .Random, .Fs] },
+    ]
+    caps: [.Fs, .Net, .Process, .Clock, .Random]
+    test_caps: [.Fs, .Net, .Process, .Clock, .Random]
+}
