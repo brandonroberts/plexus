@@ -1,0 +1,5 @@
+Package {
+    name: "spike_hot_reload"
+    entry: "spike.hot.main"
+    caps: [.Fs, .Process, .Stdio, .Clock, .Env]
+}

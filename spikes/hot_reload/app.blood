@@ -1,0 +1,62 @@
+namespace spike.hot
+
+@derive(Copy, Eq, Show)
+pub struct AppState {
+    pub requests: u64 = 0
+}
+
+pub fn version_tag() -> str {
+    "v1"
+}
+
+pub fn handle(mut state: AppState, method: str, path: str) -> str {
+    state.requests += 1
+    let tag = version_tag()
+    match (method, path) {
+        ("GET", "/") => "200|$tag|nitrox|req=${state.requests}"
+        ("GET", "/health") => "200|$tag|healthy"
+        _ => "404|$tag|not_found:$path"
+    }
+}
+
+pub fn dispatch_line(mut state: AppState, line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return "" }
+    let parts = trimmed.split(" ")
+    let method = if parts.len() > 0 { parts[0].clone() } else { "GET" }
+    let path = if parts.len() > 1 { parts[1].clone() } else { "/" }
+    handle(mut state, method, path)
+}
+
+pub fn worker_main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let state = AppState { requests: 0 }
+    let raw = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    let text = raw.to_str()?
+    for line in text.lines() {
+        let resp = dispatch_line(mut state, line)
+        if !resp.is_empty() {
+            std.sys.Stdio.write_out("$resp\n")?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--worker" {
+        worker_main()?
+        return
+    }
+    let method = if args.len() > 0 { args[0].clone() } else { "GET" }
+    let path = if args.len() > 1 { args[1].clone() } else { "/" }
+    let state = AppState { requests: 0 }
+    let resp = handle(mut state, method, path)
+    std.sys.Stdio.write_out("$resp\n")?
+}
+
+test "route dispatch returns expected responses" {
+    let state = AppState { requests: 0 }
+    assert handle(mut state, "GET", "/") == "200|v1|nitrox|req=1"
+    assert handle(mut state, "GET", "/health") == "200|v1|healthy"
+    assert handle(mut state, "POST", "/missing") == "404|v1|not_found:/missing"
+    assert dispatch_line(mut state, "GET /") == "200|v1|nitrox|req=4"
+}

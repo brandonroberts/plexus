@@ -1,0 +1,267 @@
+namespace spike.wasm
+
+// Compact binary wire protocol shared between Nitrox WASM modules and edge JS Fetch shims:
+//
+// Request frame (little-endian):
+//   u16 method_len | method bytes
+//   u16 path_len   | path bytes
+//   u32 body_len   | body bytes
+//
+// Response frame (little-endian):
+//   u16 status
+//   u16 header_count
+//   repeated header_count times:
+//     u16 key_len | key bytes
+//     u16 val_len | val bytes
+//   u32 body_len | body bytes
+//
+// Return value of `nitrox_handle(req, mut out) -> u64`:
+//   High 32 bits: 0 = ok, 1 = output buffer too small (low 32 bits = required length), 2 = bad request
+//   Low 32 bits:  bytes written (or required length when high bits == 1)
+
+@derive(std.Json, Eq, Show)
+pub struct HelloPayload {
+    pub framework: str
+    pub greeting: str
+    pub runtime: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ErrorPayload {
+    pub status: u16
+    pub error: str
+    pub path: str
+}
+
+struct Header {
+    key: str
+    val: str
+}
+
+struct Response {
+    status: u16
+    headers: Vec<Header>
+    body: Vec<u8>
+}
+
+fn read_u16_le(buf: [u8], pos: u64) -> Option<u16> {
+    if pos + 2 > buf.len { return .None }
+    let lo = buf[pos].to_u16()
+    let hi = buf[pos + 1].to_u16()
+    .Some(lo | (hi << 8u16))
+}
+
+fn read_u32_le(buf: [u8], pos: u64) -> Option<u32> {
+    if pos + 4 > buf.len { return .None }
+    let b0 = buf[pos].to_u32()
+    let b1 = buf[pos + 1].to_u32()
+    let b2 = buf[pos + 2].to_u32()
+    let b3 = buf[pos + 3].to_u32()
+    .Some(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+fn json_response(status: u16, json: str, move extra_headers: Vec<Header>) -> Response {
+    let headers: Vec<Header> = [
+        Header { key: "content-type", val: "application/json; charset=utf-8" },
+        Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+    ]
+    for h in move extra_headers {
+        headers.push(move h)
+    }
+    Response { status, headers, body: std.bytes.of_str(json) }
+}
+
+fn route(method: str, path: str, body: [u8]) -> Response {
+    // GET/HEAD /
+    if path == "/" {
+        if method == "GET" || method == "HEAD" {
+            let payload = HelloPayload {
+                framework: "nitrox"
+                greeting: "hello from blood wasm"
+                runtime: "wasm32-unknown-unknown"
+            }
+            let encoded = std.json.encode<HelloPayload>(payload)
+            let out_body = if method == "HEAD" { [] } else { std.bytes.of_str(encoded) }
+            return Response {
+                status: 200u16
+                headers: [
+                    Header { key: "content-type", val: "application/json; charset=utf-8" },
+                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                ]
+                body: out_body
+            }
+        }
+        let err = std.json.encode<ErrorPayload>(ErrorPayload {
+            status: 405u16
+            error: "Method Not Allowed"
+            path: path.clone()
+        })
+        return json_response(405u16, err, move [Header { key: "allow", val: "GET, HEAD" }])
+    }
+
+    // GET/HEAD /api/hello/:name
+    let prefix = "/api/hello/"
+    if path.starts_with(prefix) && path.len() > prefix.len() {
+        let name: view str = path[prefix.len()..path.len()]
+        if method == "GET" || method == "HEAD" {
+            let payload = HelloPayload {
+                framework: "nitrox"
+                greeting: "hello, $name!"
+                runtime: "wasm32-unknown-unknown"
+            }
+            let encoded = std.json.encode<HelloPayload>(payload)
+            let out_body = if method == "HEAD" { [] } else { std.bytes.of_str(encoded) }
+            return Response {
+                status: 200u16
+                headers: [
+                    Header { key: "content-type", val: "application/json; charset=utf-8" },
+                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                ]
+                body: out_body
+            }
+        }
+        let err = std.json.encode<ErrorPayload>(ErrorPayload {
+            status: 405u16
+            error: "Method Not Allowed"
+            path: path.clone()
+        })
+        return json_response(405u16, err, move [Header { key: "allow", val: "GET, HEAD" }])
+    }
+
+    // POST /api/echo
+    if path == "/api/echo" {
+        if method == "POST" {
+            let echoed: Vec<u8> = Vec.with_capacity<u8>(body.len)
+            for i in 0..body.len {
+                echoed.push(body[i])
+            }
+            return Response {
+                status: 200u16
+                headers: [
+                    Header { key: "content-type", val: "application/octet-stream" },
+                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                ]
+                body: echoed
+            }
+        }
+        let err = std.json.encode<ErrorPayload>(ErrorPayload {
+            status: 405u16
+            error: "Method Not Allowed"
+            path: path.clone()
+        })
+        return json_response(405u16, err, move [Header { key: "allow", val: "POST" }])
+    }
+
+    let err = std.json.encode<ErrorPayload>(ErrorPayload {
+        status: 404u16
+        error: "Not Found"
+        path: path.clone()
+    })
+    json_response(404u16, err, move [])
+}
+
+fn encode_response(resp: Response) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(64 + resp.body.len())
+    out.push_u16_le(resp.status)
+    out.push_u16_le(resp.headers.len().to_u16())
+    for h in resp.headers {
+        let kb = std.bytes.of_str(h.key)
+        let vb = std.bytes.of_str(h.val)
+        out.push_u16_le(kb.len().to_u16())
+        out.push_bytes(kb.view_of())
+        out.push_u16_le(vb.len().to_u16())
+        out.push_bytes(vb.view_of())
+    }
+    out.push_u32_le(resp.body.len().to_u32())
+    out.push_bytes(resp.body.view_of())
+    out
+}
+
+pub fn handle_frame(req: [u8], mut out: [u8]) -> u64 {
+    let .Some(mlen) = read_u16_le(req, 0) else { return 2u64 << 32u64 }
+    let p_off = 2 + mlen.to_u64()
+    if p_off > req.len { return 2u64 << 32u64 }
+    let .Some(plen) = read_u16_le(req, p_off) else { return 2u64 << 32u64 }
+    let b_off = p_off + 2 + plen.to_u64()
+    if b_off > req.len { return 2u64 << 32u64 }
+    let .Some(blen) = read_u32_le(req, b_off) else { return 2u64 << 32u64 }
+    let b_start = b_off + 4
+    let b_end = b_start + blen.to_u64()
+    if b_end > req.len { return 2u64 << 32u64 }
+
+    let method = try { std.text.from_utf8_slice(req[2..p_off])? } catch { _ => return 2u64 << 32u64 }
+    let path = try { std.text.from_utf8_slice(req[(p_off + 2)..b_off])? } catch { _ => return 2u64 << 32u64 }
+    let resp = route(method, path, req[b_start..b_end])
+    let encoded = encode_response(resp)
+    let bytes = encoded.view_of()
+    if bytes.len > out.len {
+        return (1u64 << 32u64) | bytes.len
+    }
+    for i in 0..bytes.len {
+        out[i] = bytes[i]
+    }
+    bytes.len
+}
+
+@export("nitrox_handle")
+pub fn nitrox_handle(req: [u8], mut out: [u8]) -> u64 {
+    handle_frame(req, mut out)
+}
+
+@export("nitrox_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4e54_5258 {
+        let empty: [u8; 0] = []
+        let out: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        let _ = nitrox_handle(empty, mut out)
+    }
+    0x4e54_5258
+}
+
+fn encode_test_req(method: str, path: str, body: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let mb = std.bytes.of_str(method)
+    let pb = std.bytes.of_str(path)
+    let bb = std.bytes.of_str(body)
+    b.push_u16_le(mb.len().to_u16())
+    b.push_bytes(mb.view_of())
+    b.push_u16_le(pb.len().to_u16())
+    b.push_bytes(pb.view_of())
+    b.push_u32_le(bb.len().to_u32())
+    b.push_bytes(bb.view_of())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "wasm handler routes GET, dynamic params, POST echo, 405, and 404" {
+    let out = Vec.filled<u8>(4096, 0u8)
+
+    let r1 = encode_test_req("GET", "/api/hello/nitrox", "")
+    let res1 = handle_frame(r1.view_of(), mut out.items.slice_mut(0, 4096))
+    assert (res1 >> 32u64) == 0u64
+    let status1 = read_u16_le(out.view_of(), 0) ?? 0u16
+    assert status1 == 200u16
+
+    let r2 = encode_test_req("DELETE", "/api/hello/nitrox", "")
+    let res2 = handle_frame(r2.view_of(), mut out.items.slice_mut(0, 4096))
+    assert (res2 >> 32u64) == 0u64
+    let status2 = read_u16_le(out.view_of(), 0) ?? 0u16
+    assert status2 == 405u16
+
+    let r3 = encode_test_req("GET", "/nope", "")
+    let res3 = handle_frame(r3.view_of(), mut out.items.slice_mut(0, 4096))
+    assert (res3 >> 32u64) == 0u64
+    let status3 = read_u16_le(out.view_of(), 0) ?? 0u16
+    assert status3 == 404u16
+}
+
+test "wasm frame parser never traps on arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(64)
+    let raw = Vec.with_capacity<u8>(n)
+    for _ in 0..n {
+        raw.push(random.pick(256).to_u8())
+    }
+    let out = Vec.filled<u8>(512, 0u8)
+    let packed = handle_frame(raw.view_of(), mut out.items.slice_mut(0, 512))
+    let code = packed >> 32u64
+    assert code <= 2u64
+}

@@ -1,0 +1,15 @@
+.blood/
+out/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.wasm
+*.wasm.gz
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+node_modules/
