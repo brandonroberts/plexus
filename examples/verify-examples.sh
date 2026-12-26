@@ -11,21 +11,23 @@ if [ ! -x "$BLOOD_BIN" ]; then
 fi
 export PATH="$(dirname "$BLOOD_BIN"):$PATH"
 
-echo "==> 1. Type-check & test all 5 Blood runtime examples"
+echo "==> 1. Type-check & test all 6 Blood runtime examples"
 blood check \
   examples/cached-handler \
   examples/kv-and-database \
   examples/runtime-config \
   examples/tasks-and-cron \
-  examples/tracing-and-ssr
+  examples/tracing-and-ssr \
+  examples/vite-ssr
 blood test \
   examples/cached-handler \
   examples/kv-and-database \
   examples/runtime-config \
   examples/tasks-and-cron \
-  examples/tracing-and-ssr
+  examples/tracing-and-ssr \
+  examples/vite-ssr
 
-echo "==> 2. Run all 5 Blood runtime examples live"
+echo "==> 2. Run all 5 standalone Blood runtime examples live"
 blood run example.cache.main
 blood run example.kv_db.main
 blood run example.runtime_config.main
@@ -57,4 +59,11 @@ test -f examples/cloudflare-wasm/.output/wrangler.json
 test -f examples/cloudflare-wasm/.output/server/_nitrox_wasm_shim.mjs
 test -f examples/cloudflare-wasm/.output/public/robots.txt
 
-echo "==> All 8 Nitrox examples verified!"
+# vite-ssr (Nitrox API + live loopback Blood <-> Vite SSR bridge)
+./out/nitrox build examples/vite-ssr
+./out/nitrox fetch GET /api/items --dir examples/vite-ssr | grep -q "HTTP/1.1 200 OK"
+./out/nitrox fetch GET /_openapi.json --dir examples/vite-ssr | grep -q '"openapi":"3.1.0"'
+blood build example.vite_ssr.main --dev -o out/example_vite_ssr
+node examples/vite-ssr/verify.mjs out/example_vite_ssr
+
+echo "==> All 9 Nitrox examples verified!"

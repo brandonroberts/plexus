@@ -1,0 +1,43 @@
+namespace example.vite_ssr
+
+/// Calls the configured Vite SSR upstream (`[services.ssr]`) via `nitrox.presets.render_via_ssr_service`
+/// and injects the rendered HTML fragment into `index.html`'s `<!--ssr-outlet-->`.
+pub fn render_page_via_vite(upstream_url: str, page_path: str, template_html: str) -> nitrox.types.Response
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed, nitrox.runtime.WireError }
+{
+    let svc = nitrox.types.ServiceConfig {
+        name: "ssr"
+        upstream_url: upstream_url.clone()
+        entry: "src/entry-server.ts"
+    }
+    let req = nitrox.types.Request.new(.Get, "/__ssr", "path=$page_path", move [], move [])
+    let resp = nitrox.presets.render_via_ssr_service(svc, req, .Some(template_html.clone()))?
+    let body = try { resp.body_text()? } catch { _ => "" }
+    let titled = nitrox.codegen.render_html_template(body, [("title", "Nitrox + Vite SSR")], "")
+    let out = nitrox.types.Response.ok_html(titled)
+    out.status = resp.status
+    out
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, nitrox.runtime.WireError }
+{
+    let args = std.os.args()
+    let upstream = if args.len() > 0 { args[0].clone() } else { "http://127.0.0.1:5173" }
+    let path = if args.len() > 1 { args[1].clone() } else { "/dashboard" }
+    let tmpl_path = if args.len() > 2 { args[2].clone() } else { "examples/vite-ssr/index.html" }
+    let tmpl = std.sys.Fs.read_text(tmpl_path)?
+    let resp = render_page_via_vite(upstream, path, tmpl)?
+    std.sys.Stdio.write_out("${resp.body_text()?}\n")?
+    if resp.status == 200u16 { 0u8 } else { 1u8 }
+}
+
+test "vite-ssr template renders title and injects Vite SSR fragment into ssr-outlet" {
+    let tmpl = "<!doctype html><html><head><title>{{ title }}</title></head><body><div id=\"app\"><!--ssr-outlet--></div></body></html>"
+    let frag = "<main data-ssr=\"vite\"><h1>Nitrox + Vite SSR</h1></main>"
+    let rendered = nitrox.codegen.render_html_template(tmpl, [("title", "Nitrox + Vite")], frag)
+    assert rendered.contains("<title>Nitrox + Vite</title>")
+    assert rendered.contains("<div id=\"app\"><main data-ssr=\"vite\"><h1>Nitrox + Vite SSR</h1></main></div>")
+}

@@ -1,0 +1,5 @@
+namespace vite_demo.api.items
+
+pub fn handle() -> str {
+    "{\"items\":[\"blood-runtime\",\"vite-hmr\",\"ssr-bridge\"]}"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "nitrox-vite-ssr-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:client": "vite build --outDir public/assets",
+    "build:ssr": "vite build --ssr src/entry-server.ts --outDir dist/ssr"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

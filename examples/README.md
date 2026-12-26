@@ -12,6 +12,7 @@ Runnable usage examples covering the most common Nitrox patterns (based on Nitro
 | [`runtime-config`](runtime-config/) | Layered `nitrox.toml` + `.env` + `NITROX_*` env expansion with `std.Redacted<str>` secrets | `blood run example.runtime_config.main` |
 | [`tasks-and-cron`](tasks-and-cron/) | Background tasks (`tasks/db/migrate.blood`), cron schedules, deduplicated `TaskRunner`, graceful shutdown | `blood run example.tasks.main` |
 | [`tracing-and-ssr`](tracing-and-ssr/) | W3C `traceparent`, `tracingLogger`, OTLP JSON export, AOT HTML templates (`<!--ssr-outlet-->`), and SSR Service Bridge | `blood run example.tracing_ssr.main` |
+| [`vite-ssr`](vite-ssr/) | Full Vite frontend (`vite.config.ts`, client hydration, SSR entry) paired with a Nitrox Blood API & `[services.ssr]` loopback bridge | `node examples/vite-ssr/verify.mjs` |
 
 ## Verify All Examples
 

@@ -9,5 +9,6 @@ Workspace {
         "examples/runtime-config",
         "examples/tasks-and-cron",
         "examples/tracing-and-ssr",
+        "examples/vite-ssr",
     ]
 }

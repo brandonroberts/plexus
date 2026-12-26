@@ -1,0 +1,11 @@
+Package {
+    name: "example_vite_ssr"
+    entry: "example.vite_ssr.main"
+    deps: [
+        Dep { name: "nitrox_types", caps: [] },
+        Dep { name: "nitrox_codegen", caps: [.Fs] },
+        Dep { name: "nitrox_presets", caps: [.Fs, .Net, .Process, .Clock, .Random] },
+    ]
+    caps: [.Fs, .Net, .Process, .Clock, .Random, .Env, .Stdio]
+    test_caps: [.Fs, .Net, .Process, .Clock, .Random, .Env, .Stdio]
+}

@@ -1,0 +1,5 @@
+namespace vite_demo.api.health
+
+pub fn handle() -> str {
+    "{\"ok\":true,\"backend\":\"nitrox\",\"frontend\":\"vite-ssr\"}"
+}
