@@ -1,0 +1,5 @@
+Package {
+    name: "nitrox_types"
+    caps: []
+    test_caps: []
+}

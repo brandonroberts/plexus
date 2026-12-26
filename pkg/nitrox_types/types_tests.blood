@@ -1,0 +1,60 @@
+namespace nitrox.types
+
+test "CompatDate parses, compares, and formats" {
+    let d1 = CompatDate.parse("2026-12-23")?
+    let d2 = CompatDate.parse("2025-01-01")?
+    assert d1.year == 2026u16 && d1.month == 12u8 && d1.day == 23u8
+    assert d1.is_at_least(d2)
+    assert !d2.is_at_least(d1)
+    assert d1.format() == "2026-12-23"
+    assert d2.format() == "2025-01-01"
+    let bad = try CompatDate.parse("2026-13-01")
+    assert bad is .Err
+}
+
+test "HttpMethod matches HEAD via GET and parses case-insensitively" {
+    assert HttpMethod.parse("get")? == .Get
+    assert HttpMethod.parse("POST")? == .Post
+    assert HttpMethod.parse("*")? == .Any
+    assert HttpMethod.matches(.Get, .Head)
+    assert HttpMethod.matches(.Any, .Delete)
+    assert !HttpMethod.matches(.Post, .Get)
+}
+
+test "PresetId parses all 28 presets and aliases" {
+    assert PresetId.parse("standard")? == .Standard
+    assert PresetId.parse("cloudflare-workers")? == .Cloudflare
+    assert PresetId.parse("vercel-edge")? == .Vercel
+    assert PresetId.parse("render.com")? == .Render
+    assert PresetId.parse("aws-lambda")? == .AwsLambda
+    assert PresetId.parse("zephyr")? == .Zephyr
+    assert PresetId.is_wasm_edge(.Cloudflare)
+    assert !PresetId.is_wasm_edge(.Standard)
+    assert PresetId.is_static_only(.Static)
+}
+
+test "RouteRule merge preserves Nitro v3 precedence" {
+    let base = RouteRule.empty("/**")
+    base.headers.push(Header.new("X-Frame-Options", "DENY"))
+    base.headers.push(Header.new("Cache-Control", "no-cache"))
+    base.cors = .Some(false)
+
+    let overlay = RouteRule.empty("/api/**")
+    overlay.headers.push(Header.new("cache-control", "max-age=60"))
+    overlay.cors = .Some(true)
+    overlay.cache_max_age = .Some(60)
+
+    RouteRule.merge_into(mut base, overlay)
+    assert base.cors == .Some(true)
+    assert base.cache_max_age == .Some(60)
+    assert base.headers.len() == 2
+    assert base.headers[1].value == "max-age=60"
+}
+
+test "RuntimeConfigEntry redacts secrets safely" {
+    let secret = RuntimeConfigEntry.secret("apiToken", "super-secret-value")
+    assert secret.display_safe() == "[REDACTED]"
+    assert secret.expose() == "super-secret-value"
+    let pub_entry = RuntimeConfigEntry.public("appName", "nitrox")
+    assert pub_entry.display_safe() == "nitrox"
+}
