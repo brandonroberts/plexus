@@ -75,8 +75,8 @@ pub fn parse_http_request(raw: [u8], max_body_bytes: u64) -> plexus.types.Reques
     plexus.types.Request.new(method, path, query, move headers, move body)
 }
 
-/// Serializes a `Response` into RFC 9112 HTTP/1.1 wire bytes.
-pub fn serialize_http_response(resp: plexus.types.Response, is_head: bool) -> Vec<u8> {
+/// Serializes a `Response` into RFC 9112 HTTP/1.1 wire bytes with explicit connection mode.
+pub fn serialize_http_response_with_conn(resp: plexus.types.Response, is_head: bool, keep_alive: bool) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(256 + resp.body.len())
     let reason = plexus.types.status_text(resp.status)
     out.push_str("HTTP/1.1 ${resp.status} $reason\r\n")
@@ -91,13 +91,22 @@ pub fn serialize_http_response(resp: plexus.types.Response, is_head: bool) -> Ve
         out.push_str("content-length: ${resp.body.len()}\r\n")
     }
     if !has_conn {
-        out.push_str("connection: close\r\n")
+        if keep_alive {
+            out.push_str("connection: keep-alive\r\n")
+        } else {
+            out.push_str("connection: close\r\n")
+        }
     }
     out.push_str("\r\n")
     if !is_head && resp.status != 204u16 && resp.status != 304u16 {
         out.push_bytes(resp.body.view_of())
     }
     std.bytes.Bytes.into_vec(move out)
+}
+
+/// Serializes a `Response` into RFC 9112 HTTP/1.1 wire bytes (`connection: close`).
+pub fn serialize_http_response(resp: plexus.types.Response, is_head: bool) -> Vec<u8> {
+    serialize_http_response_with_conn(resp, is_head, false)
 }
 
 /// Serializes an HTTP/1.1 client request.

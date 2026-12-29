@@ -419,7 +419,7 @@ pub fn cmd_approve(ip: str, dir: str) -> u8
 }
 
 pub fn cmd_serve_or_dev(dir: str, is_dev: bool, port_opt: Option<str>, max_reqs_opt: Option<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, plexus.config.ConfigError }
 {
     let cfg = plexus.config.load_config(dir, is_dev, .None)?
@@ -499,7 +499,7 @@ pub fn cmd_docs(topic: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoErro
 }
 
 pub fn main() -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random, std.sys.Process }
     fails { std.sys.IoError, std.Malformed, plexus.config.ConfigError, plexus.types.ParseError, std.sys.Nonzero }
 {
     let args = std.os.args()

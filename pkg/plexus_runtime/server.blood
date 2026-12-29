@@ -140,44 +140,167 @@ pub fn tcp_http_request(host: str, port: u16, req: plexus.types.Request) -> plex
     parse_http_response(raw.view_of())?
 }
 
-/// Accepts and serves up to `max_requests` HTTP/1.1 connections on an already-bound listener `fd`
-/// (`max_requests == 0` serves indefinitely).
+fn close_runtime_slot(
+    mut poller: std.sys.Poller,
+    mut fds: Vec<Option<std.os.Fd>>,
+    mut bufs: Vec<std.bytes.Bytes>,
+    mut free_slots: Vec<u64>,
+    slot: u64,
+) needs { std.sys.Net, std.sys.Poll } {
+    if slot >= fds.len() { return }
+    match std.mem.replace(mut fds[slot], .None) {
+        .Some(old_fd) => {
+            let _ = try std.sys.Poll.deregister_fd(mut poller, old_fd.borrow())
+            std.sys.Net.close_quiet(move old_fd)
+            bufs[slot].clear()
+            free_slots.push(slot)
+        }
+        .None => ()
+    }
+}
+
+fn send_all_runtime_nb(fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    let off: u64 = 0
+    let spins: u64 = 0
+    while off < data.len {
+        let st = try {
+            std.sys.Net.send(fd, data[off..data.len])?
+            off = data.len
+            1u8
+        } catch {
+            std.sys.IoError { kind, .. } => if kind == .WouldBlock { 2u8 } else { 0u8 }
+        }
+        if st == 0u8 { return false }
+        if st == 2u8 {
+            spins += 1
+            if spins > 10000 { return false }
+        }
+    }
+    true
+}
+
+/// Accepts and serves up to `max_requests` HTTP/1.1 requests concurrently via `std.sys.Poll`
+/// (`epoll`/`kqueue`) with Keep-Alive connection reuse (`max_requests == 0` serves indefinitely).
 pub fn serve_listener(
     listener: std.os.Fd,
     app: PlexusApp,
     max_requests: u64,
     dispatch_route: |u64, plexus.types.Request, std.SecureMap<str, str>| -> plexus.types.Response,
-) needs { std.sys.Net, std.sys.Fs }
+) needs { std.sys.Net, std.sys.Fs, std.sys.Poll }
   fails { std.sys.IoError }
 {
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let poller = std.sys.Poll.open()?
+    try {
+        std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Readable))?
+    } catch {
+        err => {
+            let _ = try std.sys.Poll.close(mut poller)
+            fail err
+        }
+    }
+
+    let fds: Vec<Option<std.os.Fd>> = Vec.with_capacity<Option<std.os.Fd>>(64)
+    let bufs: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(64)
+    let free_slots: Vec<u64> = Vec.with_capacity<u64>(64)
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(64)
     let handled: u64 = 0
+    let timeout: Option<u64> = if max_requests > 0 { .Some(50_000_000u64) } else { .None }
+
     loop {
         if max_requests > 0 && handled >= max_requests { break }
-        let conn = std.sys.Net.accept(listener)?
-        let buf = std.bytes.Bytes.with_capacity(4096)
-        let read_ok = true
-        try {
-            let _ = std.sys.Net.recv_upto(conn, mut buf, app.max_body_bytes + 16384)?
-        } catch {
-            _ => read_ok = false
-        }
-        if read_ok && !buf.is_empty() {
-            let is_head = false
-            let resp = try {
-                let parsed = parse_http_request(buf.view_of(), app.max_body_bytes)?
-                is_head = parsed.method == .Head
-                server_fetch(app, parsed, dispatch_route)?
-            } catch {
-                WireError.BodyTooLarge => plexus.types.Response.error_json(413u16, "Payload Too Large")
-                WireError.MalformedRequest => plexus.types.Response.error_json(400u16, "Bad Request")
-                WireError.Incomplete => plexus.types.Response.error_json(400u16, "Incomplete Request")
-                WireError.MalformedResponse => plexus.types.Response.error_json(502u16, "Bad Gateway")
-                std.sys.IoError { .. } => plexus.types.Response.error_json(500u16, "Internal Server Error")
+        let n_ev = try { std.sys.Poll.wait(mut poller, mut events, timeout)? } catch { _ => break }
+        for ei in 0..n_ev {
+            if max_requests > 0 && handled >= max_requests { break }
+            let ev = events[ei]
+            if ev.token.raw == 0u64 {
+                loop {
+                    let c = try { std.sys.Net.accept_nonblocking(listener)? } catch { _ => break }
+                    let slot = if !free_slots.is_empty() {
+                        try { free_slots.pop()? } catch { _ => fds.len() }
+                    } else {
+                        fds.len()
+                    }
+                    let tok = std.sys.Token { raw: slot + 1u64 }
+                    let ok = try { std.sys.Poll.register_fd(mut poller, c.borrow(), tok, std.sys.Interest.of(.Readable))?; true } catch { _ => false }
+                    if !ok {
+                        std.sys.Net.close_quiet(move c)
+                        if slot < fds.len() { free_slots.push(slot) }
+                        continue
+                    }
+                    if slot < fds.len() {
+                        match std.mem.replace(mut fds[slot], .Some(move c)) {
+                            .Some(stale) => std.sys.Net.close_quiet(move stale)
+                            .None => ()
+                        }
+                        bufs[slot].clear()
+                    } else {
+                        fds.push(.Some(move c))
+                        bufs.push(std.bytes.Bytes.with_capacity(4096))
+                    }
+                }
+                continue
             }
-            let wire_resp = serialize_http_response(resp, is_head)
-            let _ = try std.sys.Net.send(conn, wire_resp.view_of())
+            let slot = ev.token.raw - 1u64
+            if slot >= fds.len() { continue }
+            let close_conn = ev.error
+            if !close_conn {
+                if fds[slot] is .Some(fd) {
+                    loop {
+                        let cap_limit = app.max_body_bytes + 16384
+                        if bufs[slot].len() >= cap_limit { close_conn = true; break }
+                        let r_st = try {
+                            let n = std.sys.Net.recv_upto(fd, mut bufs[slot], cap_limit - bufs[slot].len())?
+                            if n == 0 { 0u8 } else { 1u8 }
+                        } catch {
+                            std.sys.IoError { kind, .. } => if kind == .WouldBlock { 2u8 } else { 0u8 }
+                        }
+                        if r_st == 0u8 { close_conn = true; break }
+                        if r_st == 2u8 { break }
+                    }
+                    if !bufs[slot].is_empty() {
+                        let is_head = false
+                        let wants_close = false
+                        let incomplete = false
+                        let resp = try {
+                            let parsed = parse_http_request(bufs[slot].view_of(), app.max_body_bytes)?
+                            is_head = parsed.method == .Head
+                            if parsed.header("connection") is .Some(cv) {
+                                if plexus.types.ascii_lower(cv).contains("close") { wants_close = true }
+                            }
+                            server_fetch(app, parsed, dispatch_route)?
+                        } catch {
+                            WireError.Incomplete => { incomplete = true; plexus.types.Response.new(200u16, move [], move []) }
+                            WireError.BodyTooLarge => { wants_close = true; plexus.types.Response.error_json(413u16, "Payload Too Large") }
+                            WireError.MalformedRequest => { wants_close = true; plexus.types.Response.error_json(400u16, "Bad Request") }
+                            WireError.MalformedResponse => { wants_close = true; plexus.types.Response.error_json(502u16, "Bad Gateway") }
+                            std.sys.IoError { .. } => { wants_close = true; plexus.types.Response.error_json(500u16, "Internal Server Error") }
+                        }
+                        if !incomplete {
+                            bufs[slot].clear()
+                            handled += 1
+                            let keep_alive = !wants_close && !close_conn && !(max_requests > 0 && handled >= max_requests)
+                            let wire_resp = serialize_http_response_with_conn(resp, is_head, keep_alive)
+                            let sent = send_all_runtime_nb(fd, wire_resp.view_of())
+                            if !sent || !keep_alive { close_conn = true }
+                        }
+                    }
+                }
+            }
+            if close_conn || ev.hangup {
+                close_runtime_slot(mut poller, mut fds, mut bufs, mut free_slots, slot)
+            }
         }
-        std.sys.Net.close_quiet(move conn)
-        handled += 1
     }
+
+    std.Vec.drain_with(move fds) { move opt_fd =>
+        match opt_fd {
+            .Some(old_fd) => {
+                let _ = try std.sys.Poll.deregister_fd(mut poller, old_fd.borrow())
+                std.sys.Net.close_quiet(move old_fd)
+            }
+            .None => ()
+        }
+    }
+    let _ = try std.sys.Poll.close(mut poller)
 }

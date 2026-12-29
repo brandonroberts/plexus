@@ -53,9 +53,10 @@ test -x examples/api-routes/.output/server/plexus-server
 node -e '
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import http from "node:http";
 const { port, child } = await new Promise((res, rej) => {
   const p = spawn("./examples/api-routes/.output/server/plexus-server", [], {
-    env: { ...process.env, HOST: "127.0.0.1", PORT: "0", PLEXUS_MAX_REQUESTS: "5" },
+    env: { ...process.env, HOST: "127.0.0.1", PORT: "0", PLEXUS_MAX_REQUESTS: "21" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -73,8 +74,24 @@ assert.equal((await (await fetch(`${base}/api/users/42`)).json()).id, "42");
 assert.equal((await (await fetch(`${base}/api/docs/guides/routing`)).json()).docs_slug, "guides/routing");
 assert.equal((await fetch(`${base}/api/health`, { method: "DELETE" })).status, 405);
 assert.equal((await (await fetch(`${base}/_openapi.json`)).json()).openapi, "3.1.0");
+// Verify 16 concurrent HTTP/1.1 Keep-Alive requests on epoll server
+const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+await Promise.all(Array.from({ length: 16 }, (_, i) => new Promise((res, rej) => {
+  const req = http.request({ hostname: "127.0.0.1", port, path: `/api/users/${i}`, agent }, (r) => {
+    let body = "";
+    r.on("data", (c) => (body += c));
+    r.on("end", () => {
+      assert.equal(r.statusCode, 200);
+      assert.equal(JSON.parse(body).id, String(i));
+      res();
+    });
+  });
+  req.on("error", rej);
+  req.end();
+})));
+agent.destroy();
 await new Promise((r) => child.once("exit", r));
-console.log("PASS: api-routes compiled server binary verified (5/5 live TCP checks)!");
+console.log("PASS: api-routes compiled epoll keep-alive server verified (5 route checks + 16 concurrent keep-alive reqs)!");
 '
 
 # cloudflare-wasm (real compiled wasm32-unknown-unknown module executed via emitted JS Fetch shim)
