@@ -1,15 +1,15 @@
 import { defineConfig } from "vite";
 
-const NITROX_API_ORIGIN = process.env.NITROX_ORIGIN ?? "http://127.0.0.1:3000";
+const PLEXUS_API_ORIGIN = process.env.PLEXUS_ORIGIN ?? "http://127.0.0.1:3000";
 
 /**
- * Minimal Vite plugin bridging SSR fragment rendering with a Nitrox Blood server:
- * - Proxies `/api/**` and `/_openapi.json` to Nitrox during `vite dev`
- * - Exposes `/__ssr` so Nitrox's `[services.ssr]` bridge can fetch rendered HTML fragments
+ * Minimal Vite plugin bridging SSR fragment rendering with a Plexus Blood server:
+ * - Proxies `/api/**` and `/_openapi.json` to Plexus during `vite dev`
+ * - Exposes `/__ssr` so Plexus's `[services.ssr]` bridge can fetch rendered HTML fragments
  */
-function nitroxSsrPlugin() {
+function plexusSsrPlugin() {
   return {
-    name: "nitrox-ssr-bridge",
+    name: "plexus-ssr-bridge",
     configureServer(server) {
       server.middlewares.use("/__ssr", async (req, res, next) => {
         try {
@@ -28,13 +28,13 @@ function nitroxSsrPlugin() {
 }
 
 export default defineConfig({
-  plugins: [nitroxSsrPlugin()],
+  plugins: [plexusSsrPlugin()],
   server: {
     host: "127.0.0.1",
     port: 5173,
     proxy: {
-      "/api": { target: NITROX_API_ORIGIN, changeOrigin: true },
-      "/_openapi.json": { target: NITROX_API_ORIGIN, changeOrigin: true },
+      "/api": { target: PLEXUS_API_ORIGIN, changeOrigin: true },
+      "/_openapi.json": { target: PLEXUS_API_ORIGIN, changeOrigin: true },
     },
   },
 });

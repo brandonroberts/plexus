@@ -13,7 +13,7 @@ pub fn handle(mut state: AppState, method: str, path: str) -> str {
     state.requests += 1
     let tag = version_tag()
     match (method, path) {
-        ("GET", "/") => "200|$tag|nitrox|req=${state.requests}"
+        ("GET", "/") => "200|$tag|plexus|req=${state.requests}"
         ("GET", "/health") => "200|$tag|healthy"
         _ => "404|$tag|not_found:$path"
     }
@@ -55,8 +55,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
 
 test "route dispatch returns expected responses" {
     let state = AppState { requests: 0 }
-    assert handle(mut state, "GET", "/") == "200|v1|nitrox|req=1"
+    assert handle(mut state, "GET", "/") == "200|v1|plexus|req=1"
     assert handle(mut state, "GET", "/health") == "200|v1|healthy"
     assert handle(mut state, "POST", "/missing") == "404|v1|not_found:/missing"
-    assert dispatch_line(mut state, "GET /") == "200|v1|nitrox|req=4"
+    assert dispatch_line(mut state, "GET /") == "200|v1|plexus|req=4"
 }

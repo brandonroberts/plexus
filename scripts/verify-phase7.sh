@@ -31,12 +31,12 @@ blood check
 blood test
 blood test --seeds 0:32
 
-echo "==> 3. Build Release Native CLI Binary (out/nitrox) & Edge WASM Module (out/nitrox_edge.wasm)"
+echo "==> 3. Build Release Native CLI Binary (out/plexus) & Edge WASM Module (out/plexus_edge.wasm)"
 mkdir -p out
-blood build nitrox.cli.main --release -o out/nitrox
-blood build spike.wasm.root --target wasm32-unknown-unknown --emit cdylib --opt z -o out/nitrox_edge.wasm
+blood build plexus.cli.main --release -o out/plexus
+blood build spike.wasm.root --target wasm32-unknown-unknown --emit cdylib --opt z -o out/plexus_edge.wasm
 
 echo "==> 4. Run Phase 7 End-to-End CLI, Live TCP HTTP/1.1 Parity & Benchmark Suite"
-node test/parity.mjs out/nitrox out/nitrox_edge.wasm
+node test/parity.mjs out/plexus out/plexus_edge.wasm
 
 echo "==> Phase 7 Verification Complete!"

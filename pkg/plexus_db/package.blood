@@ -1,0 +1,8 @@
+Package {
+    name: "plexus_db"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+    ]
+    caps: [.Fs, .Net, .Clock, .Random]
+    test_caps: [.Fs, .Net, .Clock, .Random]
+}

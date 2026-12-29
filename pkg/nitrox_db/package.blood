@@ -1,8 +1,0 @@
-Package {
-    name: "nitrox_db"
-    deps: [
-        Dep { name: "nitrox_types", caps: [] },
-    ]
-    caps: [.Fs, .Net, .Clock, .Random]
-    test_caps: [.Fs, .Net, .Clock, .Random]
-}

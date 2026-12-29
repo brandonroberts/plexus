@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// End-to-end live TCP verification of the REAL compiled Nitrox + Vite SSR production server:
+// End-to-end live TCP verification of the REAL compiled Plexus + Vite SSR production server:
 // 1. Starts a local HTTP server mimicking Vite's `/__ssr` endpoint (using src/entry-server.ts logic)
-// 2. Boots the REAL compiled `examples/vite-ssr/.output/server/nitrox-server` native Blood binary
+// 2. Boots the REAL compiled `examples/vite-ssr/.output/server/plexus-server` native Blood binary
 // 3. Verifies live TCP HTTP/1.1 requests:
 //    - GET /api/health       -> compiled user api/health.get.blood handler + CORS headers
 //    - GET /api/items        -> compiled user api/items.get.blood handler
@@ -18,7 +18,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const SERVER_BIN = resolve(process.argv[2] ?? "examples/vite-ssr/.output/server/nitrox-server");
+const SERVER_BIN = resolve(process.argv[2] ?? "examples/vite-ssr/.output/server/plexus-server");
 const BRIDGE_BIN = process.argv[3] ? resolve(process.argv[3]) : null;
 const PUBLIC_DIR = resolve("examples/vite-ssr/.output/public");
 const TMPL_PATH = resolve("examples/vite-ssr/index.html");
@@ -27,7 +27,7 @@ const viteSsrMock = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (url.pathname === "/__ssr") {
     const pathname = url.searchParams.get("path") ?? "/";
-    const html = `<main data-ssr="vite"><h1>Nitrox + Vite SSR</h1><p>Rendered path: <code>${pathname}</code></p></main>`;
+    const html = `<main data-ssr="vite"><h1>Plexus + Vite SSR</h1><p>Rendered path: <code>${pathname}</code></p></main>`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(html);
     return;
@@ -41,16 +41,16 @@ const { port: ssrPort } = viteSsrMock.address();
 const ssrUrl = `http://127.0.0.1:${ssrPort}`;
 
 try {
-  // Boot the REAL compiled Nitrox production server binary on an ephemeral port
+  // Boot the REAL compiled Plexus production server binary on an ephemeral port
   const { port: srvPort, child } = await new Promise((resolveStart, rejectStart) => {
     const proc = spawn(SERVER_BIN, [], {
       env: {
         ...process.env,
         HOST: "127.0.0.1",
         PORT: "0",
-        NITROX_PUBLIC_DIR: PUBLIC_DIR,
-        NITROX_SSR_URL: ssrUrl,
-        NITROX_MAX_REQUESTS: "6",
+        PLEXUS_PUBLIC_DIR: PUBLIC_DIR,
+        PLEXUS_SSR_URL: ssrUrl,
+        PLEXUS_MAX_REQUESTS: "6",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -82,10 +82,10 @@ try {
   const rHealth = await fetch(`${base}/api/health`);
   assert.equal(rHealth.status, 200);
   assert.equal(rHealth.headers.get("access-control-allow-origin"), "*");
-  assert.equal(rHealth.headers.get("x-powered-by"), "nitrox");
+  assert.equal(rHealth.headers.get("x-powered-by"), "plexus");
   const health = await rHealth.json();
   assert.equal(health.ok, true);
-  assert.equal(health.backend, "nitrox");
+  assert.equal(health.backend, "plexus");
   assert.equal(health.frontend, "vite-ssr");
 
   // 2. Compiled Blood API handler: GET /api/items
@@ -108,7 +108,7 @@ try {
   // 5. Static public asset: GET /robots.txt
   const rRobots = await fetch(`${base}/robots.txt`);
   assert.equal(rRobots.status, 200);
-  assert.equal(rRobots.headers.get("x-powered-by"), "nitrox-built");
+  assert.equal(rRobots.headers.get("x-powered-by"), "plexus-built");
   assert.ok((await rRobots.text()).includes("User-agent: *"));
 
   // 6. Live SSR page render: GET /products/42 -> index.html + Vite /__ssr fragment
@@ -130,7 +130,7 @@ try {
     assert.ok(out.includes('<main data-ssr="vite">'), `bridge missing SSR fragment:\n${out}`);
   }
 
-  console.log("PASS: Real built Nitrox production server + Vite SSR bridge verified (6/6 live TCP checks)!");
+  console.log("PASS: Real built Plexus production server + Vite SSR bridge verified (6/6 live TCP checks)!");
 } finally {
   viteSsrMock.close();
 }

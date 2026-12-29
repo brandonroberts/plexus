@@ -1,8 +1,0 @@
-Package {
-    name: "nitrox_router"
-    deps: [
-        Dep { name: "nitrox_types", caps: [] },
-    ]
-    caps: []
-    test_caps: []
-}

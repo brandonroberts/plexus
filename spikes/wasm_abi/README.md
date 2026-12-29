@@ -19,7 +19,7 @@
 
 ## Files
 
-- `package.blood` — Freestanding package (`caps: []`) exporting `nitrox_*` symbols.
+- `package.blood` — Freestanding package (`caps: []`) exporting `plexus_*` symbols.
 - `handler.blood` — Binary request/response frame codec, dynamic param routing, `HEAD`/`405 Allow`/`404`, `@derive(std.Json)` responses, and native unit tests.
 - `shim.mjs` — Standard Web Fetch API (`fetch(Request) -> Response`) bridge using `blood_alloc`/`blood_free`.
 - `verify.mjs` — End-to-end test and size/latency benchmark runner (Node 22+, zero npm deps).

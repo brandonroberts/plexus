@@ -2,9 +2,9 @@ Package {
     name: "example_tracing_ssr"
     entry: "example.tracing_ssr.main"
     deps: [
-        Dep { name: "nitrox_types", caps: [] },
-        Dep { name: "nitrox_codegen", caps: [.Fs] },
-        Dep { name: "nitrox_trace", caps: [.Clock, .Net, .Random, .Env] },
+        Dep { name: "plexus_types", caps: [] },
+        Dep { name: "plexus_codegen", caps: [.Fs] },
+        Dep { name: "plexus_trace", caps: [.Clock, .Net, .Random, .Env] },
     ]
     caps: [.Fs, .Clock, .Net, .Random, .Env, .Stdio]
     test_caps: [.Fs, .Clock, .Net, .Random, .Env, .Stdio]

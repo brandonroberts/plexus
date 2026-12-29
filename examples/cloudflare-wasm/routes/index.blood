@@ -1,5 +1,5 @@
 namespace cf_edge.routes.index
 
 pub fn handle() -> str {
-    "<!doctype html><html><body><h1>Nitrox on Cloudflare Workers (WASM)</h1><a href=\"/api/hello/edge\">Say Hello</a></body></html>"
+    "<!doctype html><html><body><h1>Plexus on Cloudflare Workers (WASM)</h1><a href=\"/api/hello/edge\">Say Hello</a></body></html>"
 }

@@ -1,0 +1,8 @@
+name = "runtime-config-example"
+compatibility_date = "2026-12-23"
+
+[runtime_config]
+publicSiteName = "Plexus Store"
+
+[runtime_config.secrets]
+stripeSecretKey = "sk_test_default"

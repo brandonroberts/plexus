@@ -1,0 +1,25 @@
+name = "api-routes-demo"
+compatibility_date = "2026-12-23"
+preset = "standard"
+
+[server]
+host = "127.0.0.1"
+port = 3000
+
+[route_rules."/api/**"]
+cors = true
+cache_max_age = 30
+
+[route_rules."/api/**".headers]
+x-api-version = "3"
+x-powered-by = "plexus"
+
+[route_rules."/legacy"]
+redirect = "/api/health"
+redirect_status = 301
+
+[open_api]
+enabled = true
+route = "/_openapi.json"
+title = "Plexus API Routes Example"
+version = "1.0.0"

@@ -1,0 +1,11 @@
+Package {
+    name: "plexus_task"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+    caps: [.Clock]
+    test_caps: [.Clock]
+}

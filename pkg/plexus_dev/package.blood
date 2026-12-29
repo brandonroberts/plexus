@@ -1,0 +1,13 @@
+Package {
+    name: "plexus_dev"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+        Dep { name: "plexus_codegen", caps: [.Fs] },
+        Dep { name: "plexus_runtime", caps: [.Net, .Clock, .Random, .Fs] },
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+    caps: [.Fs, .Net, .Clock, .Process, .Random]
+    test_caps: [.Fs, .Net, .Clock, .Process, .Random]
+}

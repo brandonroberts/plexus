@@ -1,10 +1,10 @@
-// Minimal Web Fetch <-> Nitrox WASM Host ABI shim (< 2 KB).
+// Minimal Web Fetch <-> Plexus WASM Host ABI shim (< 2 KB).
 // Runs identically in Cloudflare Workers, Vercel Edge, Netlify Edge, Deno, and Node 22+.
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-export async function createNitroxFetch(wasmBytes) {
+export async function createPlexusFetch(wasmBytes) {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const e = instance.exports;
   if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
@@ -22,7 +22,7 @@ export async function createNitroxFetch(wasmBytes) {
 
     const reqLen = 2 + m.length + 2 + p.length + 4 + b.length;
     const reqPtr = e.blood_alloc(reqLen, 16) >>> 0;
-    if (!reqPtr) throw new Error("nitrox wasm alloc failed");
+    if (!reqPtr) throw new Error("plexus wasm alloc failed");
 
     let outCap = 16384;
     let outPtr = e.blood_alloc(outCap, 16) >>> 0;
@@ -35,7 +35,7 @@ export async function createNitroxFetch(wasmBytes) {
       dv().setUint32(off, b.length, true); off += 4;
       u8().set(b, off);
 
-      let packed = BigInt.asUintN(64, e.nitrox_handle(reqPtr, reqLen, outPtr, outCap));
+      let packed = BigInt.asUintN(64, e.plexus_handle(reqPtr, reqLen, outPtr, outCap));
       let code = Number(packed >> 32n);
       let len = Number(packed & 0xffffffffn);
 
@@ -43,7 +43,7 @@ export async function createNitroxFetch(wasmBytes) {
         e.blood_free(outPtr, outCap);
         outCap = len;
         outPtr = e.blood_alloc(outCap, 16) >>> 0;
-        packed = BigInt.asUintN(64, e.nitrox_handle(reqPtr, reqLen, outPtr, outCap));
+        packed = BigInt.asUintN(64, e.plexus_handle(reqPtr, reqLen, outPtr, outCap));
         code = Number(packed >> 32n);
         len = Number(packed & 0xffffffffn);
       }

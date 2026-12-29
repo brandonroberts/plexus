@@ -1,0 +1,8 @@
+Package {
+    name: "plexus_kv"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+    ]
+    caps: [.Fs, .Net]
+    test_caps: [.Fs, .Net]
+}

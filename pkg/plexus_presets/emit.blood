@@ -1,0 +1,217 @@
+namespace plexus.presets
+
+@derive(Eq, Show)
+pub struct EmittedArtifact {
+    pub path: str
+    pub description: str
+}
+
+fn emit_nitro_manifest_json(cfg: plexus.types.ResolvedConfig, desc: PresetDescriptor) -> str {
+    "{\"framework\":{\"name\":\"plexus\",\"version\":\"3.0.0-blood\"},\"preset\":\"${desc.canonical_name}\",\"compatibilityDate\":\"${cfg.compatibility_date.format()}\",\"target\":\"${desc.target_triple}\",\"commands\":{\"preview\":\"${desc.preview_cmd}\",\"deploy\":\"${desc.deploy_cmd}\"}}\n"
+}
+
+fn emit_dockerfile(cfg: plexus.types.ResolvedConfig) -> str {
+    "FROM gcr.io/distroless/static-debian12:nonroot\nWORKDIR /app\nCOPY server/plexus-server /app/plexus-server\nCOPY public /app/public\nENV HOST=0.0.0.0 PORT=${cfg.port}\nEXPOSE ${cfg.port}\nENTRYPOINT [\"/app/plexus-server\"]\n"
+}
+
+fn emit_caddyfile_tls(cfg: plexus.types.ResolvedConfig) -> str {
+    "# Production TLS termination in front of Plexus (zero-FFI TLS boundary)\n{\n    auto_https on\n}\n\nexample.com {\n    reverse_proxy 127.0.0.1:${cfg.port}\n}\n"
+}
+
+fn emit_nginx_tls(cfg: plexus.types.ResolvedConfig) -> str {
+    "# Production TLS termination in front of Plexus (zero-FFI TLS boundary)\nserver {\n    listen 443 ssl http2;\n    server_name example.com;\n    location / {\n        proxy_pass http://127.0.0.1:${cfg.port};\n        proxy_set_header Host $$host;\n        proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $$scheme;\n    }\n}\n"
+}
+
+fn emit_wrangler_json(cfg: plexus.types.ResolvedConfig) -> str {
+    "{\"name\":\"${cfg.name}\",\"main\":\"server/index.mjs\",\"compatibility_date\":\"${cfg.compatibility_date.format()}\",\"assets\":{\"directory\":\"public\"}}\n"
+}
+
+fn emit_vercel_config_json(cfg: plexus.types.ResolvedConfig) -> str {
+    let b = std.bytes.Bytes.with_capacity(512)
+    b.push_str("{\"version\":3,\"routes\":[")
+    let first = true
+    for rr in cfg.route_rules {
+        if rr.redirect_to is .Some(loc) {
+            if !first { b.push_str(",") }
+            first = false
+            b.push_str("{\"src\":\"${rr.pattern}\",\"status\":${rr.redirect_status},\"headers\":{\"Location\":\"$loc\"}}")
+        } else if !rr.headers.is_empty() {
+            if !first { b.push_str(",") }
+            first = false
+            b.push_str("{\"src\":\"${rr.pattern}\",\"headers\":{")
+            for i in 0..rr.headers.len() {
+                if i > 0 { b.push_str(",") }
+                b.push_str("\"${rr.headers[i].name}\":\"${rr.headers[i].value}\"")
+            }
+            b.push_str("},\"continue\":true}")
+        }
+    }
+    if !first { b.push_str(",") }
+    b.push_str("{\"handle\":\"filesystem\"},{\"src\":\"/(.*)\",\"dest\":\"/__plexus\"}]}")
+    b.to_str() ?? "{\"version\":3}"
+}
+
+fn emit_netlify_redirects(cfg: plexus.types.ResolvedConfig) -> str {
+    let b = std.bytes.Bytes.with_capacity(256)
+    for rr in cfg.route_rules {
+        if rr.redirect_to is .Some(loc) {
+            let src = rr.pattern.replace("/**", "/*")
+            b.push_str("$src $loc ${rr.redirect_status}!\n")
+        }
+    }
+    b.push_str("/* /.netlify/edge-functions/plexus 200\n")
+    b.to_str() ?? ""
+}
+
+fn emit_edge_entry_mjs() -> str {
+    "import wasmMod from './plexus_edge.wasm';\nimport { createPlexusFetch } from './_plexus_wasm_shim.mjs';\nlet handlerPromise;\nexport default {\n  async fetch(request) {\n    handlerPromise ??= createPlexusFetch(wasmMod);\n    return (await handlerPromise)(request);\n  },\n};\n"
+}
+
+fn emit_aws_lambda_template(cfg: plexus.types.ResolvedConfig) -> str {
+    "AWSTemplateFormatVersion: '2010-09-09'\nTransform: AWS::Serverless-2016-10-31\nResources:\n  PlexusFunction:\n    Type: AWS::Serverless::Function\n    Properties:\n      Runtime: provided.al2023\n      Handler: bootstrap\n      CodeUri: ./server\n      MemorySize: 256\n      Timeout: 30\n      Description: ${cfg.name}\n"
+}
+
+/// Emits deployment manifests, reverse-proxy TLS templates, WASM edge shims, and platform configs
+/// into `cfg.output_dir` for all 28 Nitro v3 presets.
+pub fn emit_preset_output(cfg: plexus.types.ResolvedConfig) -> Vec<EmittedArtifact>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let desc = describe_preset(cfg.preset)
+    let out: Vec<EmittedArtifact> = []
+    std.sys.Fs.make_dir_all(cfg.output_dir)?
+    std.sys.Fs.make_dir_all(cfg.output_server_dir)?
+    if !cfg.no_public_dir {
+        std.sys.Fs.make_dir_all(cfg.output_public_dir)?
+    }
+
+    // Always emit .output/nitro.json
+    let manifest_path = std.path.join(cfg.output_dir, "nitro.json")
+    std.sys.write_text(manifest_path, emit_nitro_manifest_json(cfg, desc))?
+    out.push(EmittedArtifact { path: manifest_path, description: "Plexus build manifest" })
+
+    // Tier-specific platform artifacts
+    if cfg.preset.is_wasm_edge() {
+        let shim_path = std.path.join(cfg.output_server_dir, "_plexus_wasm_shim.mjs")
+        std.sys.write_text(shim_path, generate_wasm_fetch_shim())?
+        out.push(EmittedArtifact { path: shim_path, description: "Plexus WASM Fetch ABI shim" })
+
+        let entry_path = std.path.join(cfg.output_server_dir, "index.mjs")
+        std.sys.write_text(entry_path, emit_edge_entry_mjs())?
+        out.push(EmittedArtifact { path: entry_path, description: "WASM edge Fetch entry" })
+    }
+
+    match cfg.preset {
+        .Standard | .Node | .Bun | .Alwaysdata | .Cleavr | .NitroServe => {
+            let tls_dir = std.path.join(cfg.output_dir, "tls-proxy")
+            std.sys.Fs.make_dir_all(tls_dir)?
+            let caddy_p = std.path.join(tls_dir, "Caddyfile")
+            let nginx_p = std.path.join(tls_dir, "nginx.conf")
+            std.sys.write_text(caddy_p, emit_caddyfile_tls(cfg))?
+            std.sys.write_text(nginx_p, emit_nginx_tls(cfg))?
+            out.push(EmittedArtifact { path: caddy_p, description: "Production Caddy TLS reverse-proxy template" })
+            out.push(EmittedArtifact { path: nginx_p, description: "Production nginx TLS reverse-proxy template" })
+        }
+        .Docker | .Koyeb => {
+            let df = std.path.join(cfg.output_dir, "Dockerfile")
+            std.sys.write_text(df, emit_dockerfile(cfg))?
+            out.push(EmittedArtifact { path: df, description: "Distroless static musl Dockerfile" })
+        }
+        .AwsLambda => {
+            let sam = std.path.join(cfg.output_dir, "template.yaml")
+            std.sys.write_text(sam, emit_aws_lambda_template(cfg))?
+            out.push(EmittedArtifact { path: sam, description: "AWS SAM provided.al2023 custom runtime template" })
+        }
+        .Cloudflare => {
+            let wj = std.path.join(cfg.output_dir, "wrangler.json")
+            std.sys.write_text(wj, emit_wrangler_json(cfg))?
+            out.push(EmittedArtifact { path: wj, description: "Cloudflare Workers wrangler.json" })
+        }
+        .Vercel => {
+            let vdir = std.path.join(cfg.output_dir, ".vercel/output")
+            std.sys.Fs.make_dir_all(vdir)?
+            let vc = std.path.join(vdir, "config.json")
+            std.sys.write_text(vc, emit_vercel_config_json(cfg))?
+            out.push(EmittedArtifact { path: vc, description: "Vercel Build Output API v3 config.json" })
+        }
+        .Netlify => {
+            let redir = std.path.join(cfg.output_public_dir, "_redirects")
+            std.sys.write_text(redir, emit_netlify_redirects(cfg))?
+            out.push(EmittedArtifact { path: redir, description: "Netlify _redirects" })
+        }
+        .Static => {
+            let redir = std.path.join(cfg.output_public_dir, "_redirects")
+            std.sys.write_text(redir, emit_netlify_redirects(cfg))?
+            out.push(EmittedArtifact { path: redir, description: "Static host _redirects" })
+        }
+        .Heroku => {
+            let pf = std.path.join(cfg.output_dir, "Procfile")
+            std.sys.write_text(pf, "web: ./server/plexus-server\n")?
+            out.push(EmittedArtifact { path: pf, description: "Heroku Procfile" })
+        }
+        .Render => {
+            let ry = std.path.join(cfg.output_dir, "render.yaml")
+            std.sys.write_text(ry, "services:\n  - type: web\n    name: ${cfg.name}\n    env: docker\n")?
+            out.push(EmittedArtifact { path: ry, description: "Render blueprint render.yaml" })
+        }
+        .DigitalOcean => {
+            let ay = std.path.join(cfg.output_dir, "app.yaml")
+            std.sys.write_text(ay, "name: ${cfg.name}\nservices:\n  - name: web\n    http_port: ${cfg.port}\n")?
+            out.push(EmittedArtifact { path: ay, description: "DigitalOcean App Platform spec" })
+        }
+        .Azure => {
+            let swa = std.path.join(cfg.output_public_dir, "staticwebapp.config.json")
+            std.sys.write_text(swa, "{\"navigationFallback\":{\"rewrite\":\"/api/plexus\"}}\n")?
+            out.push(EmittedArtifact { path: swa, description: "Azure Static Web Apps config" })
+        }
+        .Firebase => {
+            let fb = std.path.join(cfg.output_dir, "firebase.json")
+            std.sys.write_text(fb, "{\"hosting\":{\"public\":\"public\",\"rewrites\":[{\"source\":\"**\",\"function\":\"plexus\"}]}}\n")?
+            out.push(EmittedArtifact { path: fb, description: "Firebase Hosting config" })
+        }
+        .AwsAmplify => {
+            let dm = std.path.join(cfg.output_dir, "deploy-manifest.json")
+            std.sys.write_text(dm, "{\"version\":1,\"framework\":{\"name\":\"plexus\",\"version\":\"3.0.0\"}}\n")?
+            out.push(EmittedArtifact { path: dm, description: "AWS Amplify deploy-manifest.json" })
+        }
+        .Flightcontrol => {
+            let fc = std.path.join(cfg.output_dir, "flightcontrol.json")
+            std.sys.write_text(fc, "{\"environments\":[{\"id\":\"prod\",\"services\":[{\"id\":\"web\",\"type\":\"fargate\"}]}]}\n")?
+            out.push(EmittedArtifact { path: fc, description: "Flightcontrol config" })
+        }
+        .Zeabur => {
+            let zb = std.path.join(cfg.output_dir, "zbpack.json")
+            std.sys.write_text(zb, "{\"start_command\":\"./server/plexus-server\"}\n")?
+            out.push(EmittedArtifact { path: zb, description: "Zeabur zbpack.json" })
+        }
+        .Zerops => {
+            let zy = std.path.join(cfg.output_dir, "zerops.yml")
+            std.sys.write_text(zy, "zerops:\n  - setup: ${cfg.name}\n    run:\n      start: ./server/plexus-server\n")?
+            out.push(EmittedArtifact { path: zy, description: "Zerops zerops.yml" })
+        }
+        .Upsun => {
+            let udir = std.path.join(cfg.output_dir, ".upsun")
+            std.sys.Fs.make_dir_all(udir)?
+            let uy = std.path.join(udir, "config.yaml")
+            std.sys.write_text(uy, "applications:\n  ${cfg.name}:\n    web:\n      commands:\n        start: ./server/plexus-server\n")?
+            out.push(EmittedArtifact { path: uy, description: "Upsun config.yaml" })
+        }
+        .Iis => {
+            let wc = std.path.join(cfg.output_dir, "web.config")
+            std.sys.write_text(wc, "<?xml version=\"1.0\" encoding=\"utf-8\"?><configuration><system.webServer><handlers><add name=\"plexus\" path=\"*\" verb=\"*\" modules=\"httpPlatformHandler\" /></handlers></system.webServer></configuration>\n")?
+            out.push(EmittedArtifact { path: wc, description: "IIS web.config" })
+        }
+        .Genezio => {
+            let gy = std.path.join(cfg.output_dir, "genezio.yaml")
+            std.sys.write_text(gy, "name: ${cfg.name}\nyamlVersion: 2\n")?
+            out.push(EmittedArtifact { path: gy, description: "Genezio config" })
+        }
+        .Zephyr => {
+            let zj = std.path.join(cfg.output_dir, "zephyr.json")
+            std.sys.write_text(zj, "{\"name\":\"${cfg.name}\",\"entry\":\"server/index.mjs\"}\n")?
+            out.push(EmittedArtifact { path: zj, description: "Zephyr config" })
+        }
+        _ => ()
+    }
+    out
+}

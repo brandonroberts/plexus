@@ -3,10 +3,10 @@ namespace example.tracing_ssr
 /// Demonstrates W3C `traceparent` extraction, span recording, OTLP JSON export,
 /// and AOT HTML template rendering with `<!--ssr-outlet-->`.
 pub fn render_traced_page(incoming_traceparent: str, page_title: str, ssr_html: str) -> (str, str, str)
-    fails { nitrox.trace.TraceError }
+    fails { plexus.trace.TraceError }
 {
-    let parent = nitrox.trace.parse_traceparent(incoming_traceparent)?
-    let span = nitrox.trace.Span.start_recording(
+    let parent = plexus.trace.parse_traceparent(incoming_traceparent)?
+    let span = plexus.trace.Span.start_recording(
         "GET /products",
         parent.trace_id,
         "1122334455667788",
@@ -16,17 +16,17 @@ pub fn render_traced_page(incoming_traceparent: str, page_title: str, ssr_html: 
     span.set_attr("http.route", "/products")
 
     let tmpl = "<!doctype html><html><head><title>{{ title }}</title></head><body><!--ssr-outlet--></body></html>"
-    let html = nitrox.codegen.render_html_template(tmpl, [("title", page_title.clone())], ssr_html)
+    let html = plexus.codegen.render_html_template(tmpl, [("title", page_title.clone())], ssr_html)
 
     span.finish(10_420_000, true)
-    let log_line = nitrox.trace.format_span_log(span)
-    let otlp_json = nitrox.trace.encode_otlp_json("nitrox-ssr-demo", [span])
+    let log_line = plexus.trace.format_span_log(span)
+    let otlp_json = plexus.trace.encode_otlp_json("plexus-ssr-demo", [span])
     (html, log_line, otlp_json)
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, nitrox.trace.TraceError } {
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, plexus.trace.TraceError } {
     let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-    let (html, log_line, otlp) = render_traced_page(tp, "Products <Nitrox>", "<main>Catalog</main>")?
+    let (html, log_line, otlp) = render_traced_page(tp, "Products <Plexus>", "<main>Catalog</main>")?
     std.sys.Stdio.write_out("HTML: $html\n")?
     std.sys.Stdio.write_out("LOG:  $log_line\n")?
     std.sys.Stdio.write_out("OTLP: $otlp\n")?
@@ -34,8 +34,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, nitrox.trace.Trac
 
 test "tracing-and-ssr example escapes HTML title, injects SSR outlet, and emits OTLP JSON" {
     let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-    let (html, log_line, otlp) = render_traced_page(tp, "Products <Nitrox>", "<main>Catalog</main>")?
-    assert html.contains("&lt;Nitrox&gt;")
+    let (html, log_line, otlp) = render_traced_page(tp, "Products <Plexus>", "<main>Catalog</main>")?
+    assert html.contains("&lt;Plexus&gt;")
     assert html.contains("<main>Catalog</main>")
     assert log_line.contains("420us")
     assert otlp.contains("\"parentSpanId\":\"00f067aa0ba902b7\"")

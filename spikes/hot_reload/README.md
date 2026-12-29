@@ -10,10 +10,10 @@
 
 ## Go / No-Go Decision
 
-- **GO: Zero-FFI Subprocess Worker Supervisor** (`nitrox_dev` driving `BLOOD_DAEMON=1 blood build --dev` + `pkg/watch` + linear `std.sys.PipeChild` / loopback HTTP swap).
-- **NO-GO: `--emit dylib`** for `nitrox dev`: ~3× slower to link on incremental edits, violates Nitrox's zero-FFI constraint, and lacks crash isolation if user route code traps.
+- **GO: Zero-FFI Subprocess Worker Supervisor** (`plexus_dev` driving `BLOOD_DAEMON=1 blood build --dev` + `pkg/watch` + linear `std.sys.PipeChild` / loopback HTTP swap).
+- **NO-GO: `--emit dylib`** for `plexus dev`: ~3× slower to link on incremental edits, violates Plexus's zero-FFI constraint, and lacks crash isolation if user route code traps.
 
 ## Files
 
-- `app.blood` — Sample Nitrox route handler with `--worker` pipe mode and unit tests.
+- `app.blood` — Sample Plexus route handler with `--worker` pipe mode and unit tests.
 - `supervisor.blood` — Zero-FFI supervisor verifying live `v1 -> v2` source edit, incremental rebuild, worker swap, and compile-time-verified linear `PipeChild` cleanup.

@@ -1,8 +1,0 @@
-Package {
-    name: "nitrox_config"
-    deps: [
-        Dep { name: "nitrox_types", caps: [] },
-    ]
-    caps: [.Fs, .Env]
-    test_caps: [.Fs, .Env]
-}

@@ -1,0 +1,10 @@
+Package {
+    name: "plexus_runtime"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+        Dep { name: "plexus_router", caps: [] },
+        Dep { name: "plexus_assets", caps: [.Fs] },
+    ]
+    caps: [.Net, .Clock, .Random, .Fs]
+    test_caps: [.Net, .Clock, .Random, .Fs]
+}

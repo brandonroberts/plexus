@@ -1,0 +1,433 @@
+namespace plexus.config
+
+/// Converts camelCase to SCREAMING_SNAKE_CASE (mirrors Nitro v3 env-expansion).
+pub fn to_env_key(prefix: str, key: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(prefix.len() + key.len() + 8)
+    out.push_str(prefix)
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b == 46u8 || b == 45u8 {
+            out.push_byte(95u8)
+        } else if b >= 65u8 && b <= 90u8 {
+            if i > 0 && key.byte(i - 1) != 95u8 && key.byte(i - 1) != 46u8 {
+                out.push_byte(95u8)
+            }
+            out.push_byte(b)
+        } else if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+fn parse_bool_val(raw: str, key: str, origin: Origin) -> bool fails { ConfigError } {
+    match unquote(raw) {
+        "true" | "1" | "yes" => true
+        "false" | "0" | "no" => false
+        _ => fail ConfigError.single(key, "invalid boolean value (value redacted)", origin)
+    }
+}
+
+fn parse_u64_val(raw: str, key: str, origin: Origin) -> u64 fails { ConfigError } {
+    let clean = unquote(raw).replace("_", "")
+    try { std.num.parse_u64(clean)? } catch {
+        _ => fail ConfigError.single(key, "invalid unsigned integer (value redacted)", origin)
+    }
+}
+
+fn find_or_create_rule(mut rules: Vec<plexus.types.RouteRule>, pattern: str) -> u64 {
+    for i in 0..rules.len() {
+        if rules[i].pattern == pattern { return i }
+    }
+    let idx = rules.len()
+    rules.push(plexus.types.RouteRule.empty(pattern))
+    idx
+}
+
+fn find_or_create_kv(mut mounts: Vec<plexus.types.KvMountConfig>, mount_point: str) -> u64 {
+    for i in 0..mounts.len() {
+        if mounts[i].mount_point == mount_point { return i }
+    }
+    let idx = mounts.len()
+    mounts.push(plexus.types.KvMountConfig {
+        mount_point: mount_point.clone()
+        driver: "memory"
+        base_path: ""
+        url: ""
+    })
+    idx
+}
+
+fn find_or_create_db(mut dbs: Vec<plexus.types.DatabaseConfig>, name: str) -> u64 {
+    for i in 0..dbs.len() {
+        if dbs[i].name == name { return i }
+    }
+    let idx = dbs.len()
+    dbs.push(plexus.types.DatabaseConfig {
+        name: name.clone()
+        connector: "sqlite"
+        path: ".data/db.sqlite3"
+        url: ""
+    })
+    idx
+}
+
+fn find_or_create_service(mut services: Vec<plexus.types.ServiceConfig>, name: str) -> u64 {
+    for i in 0..services.len() {
+        if services[i].name == name { return i }
+    }
+    let idx = services.len()
+    services.push(plexus.types.ServiceConfig {
+        name: name.clone()
+        upstream_url: ""
+        entry: ""
+    })
+    idx
+}
+
+fn normalize_base_url(raw: str) -> str {
+    let t = raw.trim()
+    if t.is_empty() || t == "/" { return "/" }
+    let with_lead = if t.starts_with("/") { t } else { "/$t" }
+    if with_lead.ends_with("/") { with_lead } else { "$with_lead/" }
+}
+
+fn lookup_env_or_dotenv(dotenv: Vec<(str, str)>, key: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(v) {
+        return .Some(v)
+    }
+    let found: Option<str> = .None
+    for pair in dotenv {
+        let (k, v) = pair
+        if k == key { found = .Some(v.clone()) }
+    }
+    found
+}
+
+/// Runs Plexus's 18 sequential config resolvers over a parsed `RawDocument` + environment overrides.
+/// Resolvers: compatibility, paths, url, preset, route_rules, runtime_config, kv, cache, database,
+/// assets, prerender, open_api, services, tracing, error, dev_access, tasks, server_entry.
+pub fn resolve_document(
+    root_dir: str,
+    dev: bool,
+    preset_override: Option<str>,
+    doc: RawDocument,
+) -> plexus.types.ResolvedConfig
+    needs { std.sys.Env }
+    fails { ConfigError }
+{
+    let name = "plexus-app"
+    let src_dir = ""
+    let build_dir = ".plexus"
+    let output_dir = ".output"
+    let base_url = "/"
+    let preset_raw = if dev { "nitro-dev" } else { "standard" }
+    let compat_raw = "2026-12-23"
+    let host = "127.0.0.1"
+    let port: u16 = 3000u16
+    let max_body: u64 = 10 * 1024 * 1024
+    let serve_static = true
+    let compress_public_assets = !dev
+    let no_public_dir = false
+    let shutdown_timeout_ms: u64 = 10_000
+    let route_rules: Vec<plexus.types.RouteRule> = []
+    let runtime_config: Vec<plexus.types.RuntimeConfigEntry> = []
+    let kv_mounts: Vec<plexus.types.KvMountConfig> = []
+    let databases: Vec<plexus.types.DatabaseConfig> = []
+    let scheduled_tasks: Vec<plexus.types.ScheduledTaskConfig> = []
+    let services: Vec<plexus.types.ServiceConfig> = []
+    let prerender = plexus.types.PrerenderConfig.default()
+    let tracing = plexus.types.TracingConfig.default()
+    let open_api = plexus.types.OpenApiConfig.default()
+    let dev_access = plexus.types.DevAccessConfig.default()
+    let scan_dirs: Vec<str> = []
+    let server_entry: Option<str> = .None
+    let renderer_template: Option<str> = .None
+    let error_handler: Option<str> = .None
+
+    for entry in doc.entries {
+        let sec = entry.section
+        let key = entry.key
+        let val = entry.raw_value
+        let origin = entry.origin
+
+        if sec == "" {
+            match key {
+                "name" => name = unquote(val)
+                "src_dir" => src_dir = unquote(val)
+                "build_dir" => build_dir = unquote(val)
+                "output_dir" => output_dir = unquote(val)
+                "base_url" => base_url = unquote(val)
+                "preset" => preset_raw = unquote(val)
+                "compatibility_date" => compat_raw = unquote(val)
+                "serve_static" => serve_static = parse_bool_val(val, key, origin)?
+                "compress_public_assets" => compress_public_assets = parse_bool_val(val, key, origin)?
+                "no_public_dir" => no_public_dir = parse_bool_val(val, key, origin)?
+                "shutdown_timeout_ms" => shutdown_timeout_ms = parse_u64_val(val, key, origin)?
+                "scan_dirs" => scan_dirs = parse_str_array(val)
+                "server_entry" => server_entry = .Some(unquote(val))
+                "renderer_template" => renderer_template = .Some(unquote(val))
+                "error_handler" => error_handler = .Some(unquote(val))
+                _ => ()
+            }
+        } else if sec == "server" {
+            match key {
+                "host" => host = unquote(val)
+                "port" => {
+                    let p = parse_u64_val(val, "server.port", origin)?
+                    if p < 1 || p > 65535 {
+                        fail ConfigError.single("server.port", "port must be between 1 and 65535", origin)
+                    }
+                    port = p.to_u16()
+                }
+                "max_request_body_size" => max_body = parse_u64_val(val, "server.max_request_body_size", origin)?
+                _ => ()
+            }
+        } else if sec == "runtime_config" {
+            runtime_config.push(plexus.types.RuntimeConfigEntry.public(key, unquote(val)))
+        } else if sec == "runtime_config.secrets" {
+            runtime_config.push(plexus.types.RuntimeConfigEntry.secret(key, unquote(val)))
+        } else if sec == "prerender" {
+            match key {
+                "crawl_links" => prerender.crawl_links = parse_bool_val(val, "prerender.crawl_links", origin)?
+                "fail_on_error" => prerender.fail_on_error = parse_bool_val(val, "prerender.fail_on_error", origin)?
+                "routes" => prerender.routes = parse_str_array(val)
+                "ignore" => prerender.ignore = parse_str_array(val)
+                "concurrency" => prerender.concurrency = parse_u64_val(val, "prerender.concurrency", origin)?
+                _ => ()
+            }
+        } else if sec == "tracing" {
+            match key {
+                "enabled" => tracing.enabled = parse_bool_val(val, "tracing.enabled", origin)?
+                "logger" => tracing.logger = parse_bool_val(val, "tracing.logger", origin)?
+                "otlp_endpoint" => tracing.otlp_endpoint = unquote(val)
+                "service_name" => tracing.service_name = unquote(val)
+                "sample_ratio_pct" => {
+                    let r = parse_u64_val(val, "tracing.sample_ratio_pct", origin)?
+                    tracing.sample_ratio_pct = std.num.clamp<u64>(r, 0, 100).to_u8()
+                }
+                _ => ()
+            }
+        } else if sec == "open_api" {
+            match key {
+                "enabled" => open_api.enabled = parse_bool_val(val, "open_api.enabled", origin)?
+                "route" => open_api.route = unquote(val)
+                "title" => open_api.title = unquote(val)
+                "version" => open_api.version = unquote(val)
+                "description" => open_api.description = unquote(val)
+                _ => ()
+            }
+        } else if sec == "dev.access" {
+            match key {
+                "enabled" => dev_access.enabled = parse_bool_val(val, "dev.access.enabled", origin)?
+                "trust_local" => dev_access.trust_local = parse_bool_val(val, "dev.access.trust_local", origin)?
+                "notify" => dev_access.notify = parse_bool_val(val, "dev.access.notify", origin)?
+                "allowed_cidrs" => dev_access.allowed_cidrs = parse_str_array(val)
+                _ => ()
+            }
+        } else if sec == "scheduled_tasks" {
+            scheduled_tasks.push(plexus.types.ScheduledTaskConfig {
+                cron: key.clone()
+                tasks: parse_str_array(val)
+            })
+        } else if sec.starts_with("route_rules.") {
+            let pat_view: view str = sec[12..sec.len()]
+            let pat_raw = "$pat_view"
+            if pat_raw.ends_with(".headers") {
+                let p_inner: view str = pat_raw[0..(pat_raw.len() - 8)]
+                let pattern = unquote("$p_inner")
+                let idx = find_or_create_rule(mut route_rules, pattern)
+                route_rules[idx].headers.push(plexus.types.Header.new(key, unquote(val)))
+            } else {
+                let pattern = unquote(pat_raw)
+                let idx = find_or_create_rule(mut route_rules, pattern)
+                match key {
+                    "cors" => route_rules[idx].cors = .Some(parse_bool_val(val, "route_rules.cors", origin)?)
+                    "redirect" => route_rules[idx].redirect_to = .Some(unquote(val))
+                    "redirect_status" => route_rules[idx].redirect_status = parse_u64_val(val, "route_rules.redirect_status", origin)?.to_u16()
+                    "proxy" => route_rules[idx].proxy_to = .Some(unquote(val))
+                    "cache_max_age" => route_rules[idx].cache_max_age = .Some(parse_u64_val(val, "route_rules.cache_max_age", origin)?)
+                    "swr" => route_rules[idx].cache_swr = .Some(parse_bool_val(val, "route_rules.swr", origin)?)
+                    "stale_max_age" => route_rules[idx].cache_stale_max_age = .Some(parse_u64_val(val, "route_rules.stale_max_age", origin)?)
+                    "isr" => route_rules[idx].isr = .Some(parse_u64_val(val, "route_rules.isr", origin)?)
+                    "prerender" => route_rules[idx].prerender = .Some(parse_bool_val(val, "route_rules.prerender", origin)?)
+                    "robots" => route_rules[idx].robots = .Some(unquote(val))
+                    _ => ()
+                }
+            }
+        } else if sec.starts_with("kv.") {
+            let mp_view: view str = sec[3..sec.len()]
+            let idx = find_or_create_kv(mut kv_mounts, unquote("$mp_view"))
+            match key {
+                "driver" => kv_mounts[idx].driver = unquote(val)
+                "base_path" => kv_mounts[idx].base_path = unquote(val)
+                "url" => kv_mounts[idx].url = unquote(val)
+                _ => ()
+            }
+        } else if sec.starts_with("database.") {
+            let db_view: view str = sec[9..sec.len()]
+            let idx = find_or_create_db(mut databases, unquote("$db_view"))
+            match key {
+                "connector" => databases[idx].connector = unquote(val)
+                "path" => databases[idx].path = unquote(val)
+                "url" => databases[idx].url = unquote(val)
+                _ => ()
+            }
+        } else if sec.starts_with("services.") {
+            let sv_view: view str = sec[9..sec.len()]
+            let idx = find_or_create_service(mut services, unquote("$sv_view"))
+            match key {
+                "upstream_url" => services[idx].upstream_url = unquote(val)
+                "entry" => services[idx].entry = unquote(val)
+                _ => ()
+            }
+        }
+    }
+
+    // Resolver 1: compatibilityDate (env PLEXUS_COMPATIBILITY_DATE / NITRO_COMPATIBILITY_DATE override)
+    if lookup_env_or_dotenv(doc.dotenv, "PLEXUS_COMPATIBILITY_DATE") is .Some(v) { compat_raw = v }
+    else if lookup_env_or_dotenv(doc.dotenv, "NITRO_COMPATIBILITY_DATE") is .Some(v) { compat_raw = v }
+    let compat_date = try { plexus.types.CompatDate.parse(compat_raw)? } catch {
+        _ => fail ConfigError.single("compatibility_date", "expected YYYY-MM-DD", Origin.Default)
+    }
+
+    // Resolver 2: preset (CLI override > PLEXUS_PRESET > NITRO_PRESET > config > dev/standard)
+    if lookup_env_or_dotenv(doc.dotenv, "NITRO_PRESET") is .Some(v) { preset_raw = v }
+    if lookup_env_or_dotenv(doc.dotenv, "PLEXUS_PRESET") is .Some(v) { preset_raw = v }
+    if preset_override is .Some(v) { preset_raw = v.clone() }
+    let preset = try { plexus.types.PresetId.parse(preset_raw)? } catch {
+        _ => fail ConfigError.single("preset", "unknown preset '$preset_raw'", Origin.Override)
+    }
+
+    // Resolver 3: server host/port env overrides (HOST / PORT / NITRO_PORT / PLEXUS_PORT)
+    if lookup_env_or_dotenv(doc.dotenv, "HOST") is .Some(v) { host = v }
+    if lookup_env_or_dotenv(doc.dotenv, "NITRO_HOST") is .Some(v) { host = v }
+    if lookup_env_or_dotenv(doc.dotenv, "PLEXUS_HOST") is .Some(v) { host = v }
+    let port_env: Option<str> = lookup_env_or_dotenv(doc.dotenv, "PLEXUS_PORT")
+    if port_env is .None { port_env = lookup_env_or_dotenv(doc.dotenv, "NITRO_PORT") }
+    if port_env is .None { port_env = lookup_env_or_dotenv(doc.dotenv, "PORT") }
+    if port_env is .Some(pv) {
+        let p = parse_u64_val(pv, "PORT", Origin.Env { key: "PORT" })?
+        if p >= 1 && p <= 65535 { port = p.to_u16() }
+    }
+
+    // Resolver 4: runtimeConfig env expansion (NITRO_<KEY> / PLEXUS_<KEY>)
+    for i in 0..runtime_config.len() {
+        let k = runtime_config[i].key.clone()
+        let is_sec = runtime_config[i].secret
+        let env_k_nitro = to_env_key("NITRO_", k)
+        let env_k_plexus = to_env_key("PLEXUS_", k)
+        let override_val = lookup_env_or_dotenv(doc.dotenv, env_k_plexus)
+        if override_val is .None { override_val = lookup_env_or_dotenv(doc.dotenv, env_k_nitro) }
+        if override_val is .Some(ov) {
+            runtime_config[i] = if is_sec {
+                plexus.types.RuntimeConfigEntry.secret(k, ov)
+            } else {
+                plexus.types.RuntimeConfigEntry.public(k, ov)
+            }
+        }
+    }
+
+    // Resolver 5: paths & output dirs
+    let abs_root = std.path.normalize(root_dir)
+    let resolved_src = if src_dir.is_empty() { abs_root.clone() } else { std.path.join(abs_root, src_dir) }
+    let resolved_build = std.path.join(abs_root, build_dir)
+    let resolved_output = std.path.join(abs_root, output_dir)
+    let resolved_server = std.path.join(resolved_output, "server")
+    let resolved_public = std.path.join(resolved_output, "public")
+
+    // Resolver 6: default KV cache mount if none configured
+    let has_cache_mount = false
+    for m in kv_mounts {
+        if m.mount_point == "cache" { has_cache_mount = true }
+    }
+    if !has_cache_mount {
+        kv_mounts.push(plexus.types.KvMountConfig {
+            mount_point: "cache"
+            driver: if dev { "fs" } else { "memory" }
+            base_path: std.path.join(resolved_build, "cache")
+            url: ""
+        })
+    }
+
+    // Resolver 7: dev access env override (NITRO_DEV_ACCESS_CONTROL / PLEXUS_DEV_ACCESS_CONTROL)
+    let dac_env = lookup_env_or_dotenv(doc.dotenv, "PLEXUS_DEV_ACCESS_CONTROL")
+    if dac_env is .None { dac_env = lookup_env_or_dotenv(doc.dotenv, "NITRO_DEV_ACCESS_CONTROL") }
+    if dac_env is .Some(v) {
+        if v == "false" || v == "0" { dev_access.enabled = false }
+        else if v == "true" || v == "1" { dev_access.enabled = true }
+    }
+
+    // Resolver 8: tracing OTLP env fallback
+    if tracing.otlp_endpoint.is_empty() {
+        if lookup_env_or_dotenv(doc.dotenv, "OTEL_EXPORTER_OTLP_ENDPOINT") is .Some(ep) {
+            tracing.otlp_endpoint = ep
+            tracing.enabled = true
+        }
+    }
+
+    // Resolver 9: scan dirs default
+    if scan_dirs.is_empty() {
+        scan_dirs.push(resolved_src.clone())
+    }
+
+    plexus.types.ResolvedConfig {
+        name
+        root_dir: abs_root
+        src_dir: resolved_src
+        build_dir: resolved_build
+        output_dir: resolved_output
+        output_server_dir: resolved_server
+        output_public_dir: resolved_public
+        base_url: normalize_base_url(base_url)
+        dev
+        preset
+        compatibility_date: compat_date
+        host
+        port
+        max_request_body_size: max_body
+        serve_static
+        compress_public_assets
+        no_public_dir
+        shutdown_timeout_ms
+        route_rules
+        runtime_config
+        kv_mounts
+        databases
+        scheduled_tasks
+        services
+        prerender
+        tracing
+        open_api
+        dev_access
+        scan_dirs
+        server_entry
+        renderer_template
+        error_handler
+    }
+}
+
+/// Loads `plexus.toml` (optional) + `.env` (optional) from `root_dir` via `std.sys.Fs` and resolves.
+pub fn load_config(
+    root_dir: str,
+    dev: bool,
+    preset_override: Option<str>,
+) -> plexus.types.ResolvedConfig
+    needs { std.sys.Fs, std.sys.Env }
+    fails { ConfigError, std.sys.IoError, std.Malformed }
+{
+    let doc = RawDocument.empty()
+    let env_path = std.path.join(root_dir, ".env")
+    if std.sys.Fs.exists(env_path)? {
+        let env_text = std.sys.Fs.read_text(env_path)?
+        doc.dotenv = parse_dotenv(env_text)
+    }
+    let toml_path = std.path.join(root_dir, "plexus.toml")
+    if std.sys.Fs.exists(toml_path)? {
+        let toml_text = std.sys.Fs.read_text(toml_path)?
+        doc.entries = parse_toml(toml_text, toml_path)?
+    }
+    resolve_document(root_dir, dev, preset_override, doc)?
+}

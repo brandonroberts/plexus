@@ -1,32 +1,32 @@
 namespace example.cache
 
-/// Demonstrates Nitrox SWR response caching with single-flight coalescing & negative backoff.
+/// Demonstrates Plexus SWR response caching with single-flight coalescing & negative backoff.
 pub fn fetch_feed_cached(
-    mut cache: nitrox.cache.ResponseCache,
+    mut cache: plexus.cache.ResponseCache,
     now_ns: u64,
     upstream_version: u64,
-) -> (str, nitrox.types.Response) {
+) -> (str, plexus.types.Response) {
     let key = "GET:/api/feed"
     match cache.check_status(key, now_ns) {
         .Fresh => {
-            let resp = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            let resp = cache.get_response(key) ?? plexus.types.Response.ok_json("{}")
             ("HIT", resp)
         }
         .StaleRevalidate => {
-            let stale = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            let stale = cache.get_response(key) ?? plexus.types.Response.ok_json("{}")
             // Single-flight background refresh: only 1 caller triggers upstream fetch
             if cache.try_begin_load(key) {
-                let fresh = nitrox.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
+                let fresh = plexus.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
                 cache.put_response(key, fresh, now_ns)
             }
             ("STALE", stale)
         }
-        .NegativeBackoff => ("BACKOFF", nitrox.types.Response.error_json(503u16, "Upstream cooling down"))
+        .NegativeBackoff => ("BACKOFF", plexus.types.Response.error_json(503u16, "Upstream cooling down"))
         .Miss => {
             let _ = cache.try_begin_load(key)
-            let resp = nitrox.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
+            let resp = plexus.types.Response.ok_json("{\"feed\":\"v$upstream_version\"}")
             cache.put_response(key, resp, now_ns)
-            let stored = cache.get_response(key) ?? nitrox.types.Response.ok_json("{}")
+            let stored = cache.get_response(key) ?? plexus.types.Response.ok_json("{}")
             ("MISS", stored)
         }
     }
@@ -36,13 +36,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, s
     let key = try { std.crypto.SipKey.random()? } catch {
         _ => std.crypto.SipKey.from_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8])
     }
-    let policy = nitrox.cache.CachePolicy {
+    let policy = plexus.cache.CachePolicy {
         max_entries: 128
         ttl_ns: 30_000_000_000
         stale_ns: 120_000_000_000
         retry_backoff_ns: 5_000_000_000
     }
-    let cache = nitrox.cache.ResponseCache.new(policy, key)
+    let cache = plexus.cache.ResponseCache.new(policy, key)
 
     let (s1, r1) = fetch_feed_cached(mut cache, 0, 1)
     let (s2, r2) = fetch_feed_cached(mut cache, 10_000_000_000, 2)
@@ -57,8 +57,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, s
 
 test "cached-handler example serves MISS -> HIT -> STALE -> refreshed HIT" {
     let key = std.crypto.SipKey.from_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8])
-    let policy = nitrox.cache.CachePolicy { max_entries: 16, ttl_ns: 30, stale_ns: 120, retry_backoff_ns: 5 }
-    let cache = nitrox.cache.ResponseCache.new(policy, key)
+    let policy = plexus.cache.CachePolicy { max_entries: 16, ttl_ns: 30, stale_ns: 120, retry_backoff_ns: 5 }
+    let cache = plexus.cache.ResponseCache.new(policy, key)
 
     let (s1, r1) = fetch_feed_cached(mut cache, 0, 1)
     assert s1 == "MISS" && r1.body_text()? == "{\"feed\":\"v1\"}"

@@ -1,0 +1,140 @@
+namespace plexus.cache
+
+@derive(Eq, Show)
+pub struct CacheEntry {
+    pub status: u16
+    pub headers: Vec<plexus.types.Header>
+    pub body: Vec<u8>
+    pub stored_at_ns: u64
+    pub fresh_until_ns: u64
+    pub stale_until_ns: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum CacheLookup {
+    Fresh
+    StaleRevalidate
+    Miss
+    NegativeBackoff
+}
+
+@derive(Copy, Eq, Show)
+pub struct CachePolicy {
+    pub max_entries: u64
+    pub ttl_ns: u64
+    pub stale_ns: u64
+    pub retry_backoff_ns: u64
+}
+
+pub fn CachePolicy.default() -> CachePolicy {
+    CachePolicy {
+        max_entries: 1024
+        ttl_ns: 60_000_000_000
+        stale_ns: 300_000_000_000
+        retry_backoff_ns: 5_000_000_000
+    }
+}
+
+/// Bounded response cache with TTL, Stale-While-Revalidate (SWR), negative-cache backoff,
+/// and single-flight in-flight deduplication (`std.SecureMap` keyed).
+pub struct ResponseCache {
+    pub policy: CachePolicy
+    pub entries: std.SecureMap<str, CacheEntry>
+    pub negative_until: std.SecureMap<str, u64>
+    pub in_flight: std.SecureMap<str, bool>
+    pub order: Vec<str>
+    pub hits: u64
+    pub stale_hits: u64
+    pub misses: u64
+}
+
+pub fn ResponseCache.new(policy: CachePolicy, sip_key: std.crypto.SipKey) -> ResponseCache {
+    ResponseCache {
+        policy
+        entries: std.SecureMap.with_key<str, CacheEntry>(sip_key)
+        negative_until: std.SecureMap.with_key<str, u64>(sip_key)
+        in_flight: std.SecureMap.with_key<str, bool>(sip_key)
+        order: []
+        hits: 0
+        stale_hits: 0
+        misses: 0
+    }
+}
+
+pub fn ResponseCache.check_status(mut c: ResponseCache, key: str, now_ns: u64) -> CacheLookup {
+    if c.negative_until.get_cloned_str(key) is .Some(until) {
+        if now_ns < until {
+            return .NegativeBackoff
+        }
+    }
+    if c.entries.get_view_str(key) is .Some(e) {
+        if now_ns <= e.fresh_until_ns {
+            c.hits += 1
+            return .Fresh
+        }
+        if now_ns <= e.stale_until_ns {
+            c.stale_hits += 1
+            return .StaleRevalidate
+        }
+    }
+    c.misses += 1
+    .Miss
+}
+
+pub fn ResponseCache.get_response(c: ResponseCache, key: str) -> Option<plexus.types.Response> {
+    match c.entries.get_cloned_str(key) {
+        .Some(e) => .Some(plexus.types.Response.new(e.status, move e.headers, move e.body))
+        .None => .None
+    }
+}
+
+pub fn ResponseCache.put_response(mut c: ResponseCache, key: str, resp: plexus.types.Response, now_ns: u64) {
+    // Evict oldest entry when at capacity and inserting a new key
+    if !c.entries.contains_str(key) && c.policy.max_entries > 0 && c.entries.len() >= c.policy.max_entries {
+        if !c.order.is_empty() {
+            let oldest = c.order[0].clone()
+            let next_order: Vec<str> = []
+            for i in 1..c.order.len() {
+                next_order.push(c.order[i].clone())
+            }
+            c.order = next_order
+            let _ = c.entries.remove(oldest)
+        }
+    }
+    if !c.entries.contains_str(key) {
+        c.order.push(key.clone())
+    }
+    let fresh_until = now_ns + c.policy.ttl_ns
+    let stale_until = fresh_until + c.policy.stale_ns
+    let entry = CacheEntry {
+        status: resp.status
+        headers: resp.headers.clone()
+        body: resp.body.clone()
+        stored_at_ns: now_ns
+        fresh_until_ns: fresh_until
+        stale_until_ns: stale_until
+    }
+    c.entries.insert(key.clone(), move entry)
+    let _ = c.negative_until.remove(key)
+    let _ = c.in_flight.remove(key)
+}
+
+pub fn ResponseCache.record_failure(mut c: ResponseCache, key: str, now_ns: u64) {
+    c.negative_until.insert(key.clone(), now_ns + c.policy.retry_backoff_ns)
+    let _ = c.in_flight.remove(key)
+}
+
+/// Single-flight claim: returns `true` iff this caller owns the load for `key` (at most 1 concurrent loader).
+pub fn ResponseCache.try_begin_load(mut c: ResponseCache, key: str) -> bool {
+    if c.in_flight.get_cloned_str(key) == .Some(true) {
+        return false
+    }
+    c.in_flight.insert(key.clone(), true)
+    true
+}
+
+pub fn ResponseCache.invalidate(mut c: ResponseCache, key: str) {
+    let _ = c.entries.remove(key.clone())
+    let _ = c.negative_until.remove(key.clone())
+    let _ = c.in_flight.remove(key)
+}

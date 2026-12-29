@@ -1,0 +1,32 @@
+namespace plexus.db
+
+test "bind_query validates ? placeholder arity and ignores ? inside SQL literals" {
+    let q = bind_query("SELECT * FROM users WHERE id = ? AND note != '?'", move [.Int(42i64)])?
+    assert q.params.len() == 1
+    let bad = try bind_query("SELECT * FROM users WHERE id = ? AND role = ?", move [.Int(1i64)])
+    assert bad is .Err
+}
+
+test "MemSqlDb supports parameterized CRUD and ACID transaction rollback" {
+    let db = MemSqlDb.new(.Sqlite)
+    db.create_table("users", move ["id", "name"])?
+    db.insert("users", move [.Int(1i64), .Text("ada")])?
+    assert db.row_count("users")? == 1
+
+    // Transaction rollback discards uncommitted insert
+    db.begin()?
+    db.insert("users", move [.Int(2i64), .Text("grace")])?
+    assert db.row_count("users")? == 2
+    db.rollback()?
+    assert db.row_count("users")? == 1
+
+    // Transaction commit persists insert
+    db.begin()?
+    db.insert("users", move [.Int(3i64), .Text("linus")])?
+    db.commit()?
+    assert db.row_count("users")? == 2
+
+    let found = db.select_where_eq("users", "name", .Text("linus"))?
+    assert found.len() == 1
+    assert found[0].get("id") == .Some(.Int(3i64))
+}

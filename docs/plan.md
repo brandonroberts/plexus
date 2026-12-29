@@ -1,6 +1,6 @@
-# Nitrox — Full Rewrite of Nitro v3 in Blood (`blood-lang.org`)
+# Plexus — Full Rewrite of Nitro v3 in Blood (`blood-lang.org`)
 
-**Project Name:** **Nitrox** (`nitrox` CLI · `nitrox.toml` · `pkg/nitrox_*`)
+**Project Name:** **Plexus** (`plexus` CLI · `plexus.toml` · `pkg/plexus_*`)
 **Baseline Target:** Nitro `v3.0.26122300` (released 2026-12-23 · 461 source files · 42,209 LOC in `src/`)
 **Target Language:** Blood (`https://blood-lang.org`, `anomalyco/blood` `v0.0.23`, released 2026-12-25)
 
@@ -16,7 +16,7 @@
 Nitro `v3.0.26122300` ([`docs/9.blog/3.v3.md`](file:///home/antigravity/brandonroberts/nitro/docs/9.blog/3.v3.md)) is a universal server framework and multi-cloud build toolchain built on H3 v2, `srvx`, `rou3`, `crossws`, `ocache`, `unstorage`, `db0`, `rendu`, `c12`, `citty`, and `env-runner`.
 
 ### Locked-In Decisions
-1. **Pure Blood-Native Architecture (`Nitrox`):** 100% of the CLI (`nitrox`), config resolver (`nitrox.toml`), filesystem scanner, AOT router/codegen, HTTP runtime, caching, KV, SQL, tasks, dev server, prerenderer, preset emitters, **and user server routes/handlers** (`routes/*.blood`, `middleware/*.blood`, `plugins/*.blood`, `tasks/*.blood`) are written in Blood. Zero Node/JS runtime required for native builds; existing frontend bundlers (Vite, Rsbuild) integrate via Nitro's external **SSR Service Bridge** ([`src/runtime/internal/services.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/services.ts)) and static public assets.
+1. **Pure Blood-Native Architecture (`Plexus`):** 100% of the CLI (`plexus`), config resolver (`plexus.toml`), filesystem scanner, AOT router/codegen, HTTP runtime, caching, KV, SQL, tasks, dev server, prerenderer, preset emitters, **and user server routes/handlers** (`routes/*.blood`, `middleware/*.blood`, `plugins/*.blood`, `tasks/*.blood`) are written in Blood. Zero Node/JS runtime required for native builds; existing frontend bundlers (Vite, Rsbuild) integrate via Nitro's external **SSR Service Bridge** ([`src/runtime/internal/services.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/services.ts)) and static public assets.
 2. **Core 7 Presets First, Then Full 28-Preset Parity:** Initial milestones target the 7 highest-impact presets (`standard`, Docker/musl, `aws-lambda`, `cloudflare`, `vercel`, `netlify`, `_static`), followed by a dedicated expansion pass for the remaining 21 PaaS/cloud presets.
 3. **Zero-FFI Production TLS Boundary (Cleanest Option):** No `allow_ffi` or `std.Unsafe` in the workspace. Production native deployments terminate TLS at a reverse proxy or edge load balancer (Caddy, nginx, HAProxy, Cloudflare, ALB), while `pkg/tls` is restricted to local development/testing until Blood's cryptography and TLS packages complete an independent security audit.
 
@@ -78,46 +78,46 @@ Blood is **not** "Rust with different syntax" and **not** "Go without a GC." Sev
 
 ```mermaid
 flowchart TD
-    CLI["nitrox_cli (@derive(cli.Command))"] --> Core["nitrox_core (Orchestrator & Config)"]
-    CLI --> Dev["nitrox_dev (pkg/watch + dylib hot-reload + AccessGuard)"]
-    CLI --> Pre["nitrox_prerender (Loopback Crawler + pkg/html)"]
+    CLI["plexus_cli (@derive(cli.Command))"] --> Core["plexus_core (Orchestrator & Config)"]
+    CLI --> Dev["plexus_dev (pkg/watch + dylib hot-reload + AccessGuard)"]
+    CLI --> Pre["plexus_prerender (Loopback Crawler + pkg/html)"]
 
-    Core --> Cfg["nitrox_config (pkg/config, pkg/toml, std.json)"]
-    Core --> Scan["nitrox_scan (pkg/walk, conventions)"]
-    Core --> Rtr["nitrox_router (pkg/trie + AOT matcher gen)"]
-    Core --> Gen["nitrox_codegen (Emits gen_*.blood modules)"]
-    Core --> Presets["nitrox_presets (28 target emitters)"]
+    Core --> Cfg["plexus_config (pkg/config, pkg/toml, std.json)"]
+    Core --> Scan["plexus_scan (pkg/walk, conventions)"]
+    Core --> Rtr["plexus_router (pkg/trie + AOT matcher gen)"]
+    Core --> Gen["plexus_codegen (Emits gen_*.blood modules)"]
+    Core --> Presets["plexus_presets (28 target emitters)"]
 
-    Gen --> AppBin["Compiled User Nitrox App (Native Binary or WASM)"]
-    AppBin --> RT["nitrox_runtime (pkg/http, RouteRules, Lifecycle)"]
-    RT --> Cache["nitrox_cache (pkg/cache Loading/SWR)"]
-    RT --> KV["nitrox_kv (pkg/kv, pkg/redis, HTTP adapters)"]
-    RT --> DB["nitrox_db (pkg/sql, pkg/bsqlite, pkg/pg)"]
-    RT --> Task["nitrox_task (pkg/schedule Cron + TaskRunner)"]
-    RT --> Assets["nitrox_assets (deflate, pkg/brotli, ETag)"]
-    RT --> Trace["nitrox_trace (pkg/otel, pkg/metrics, pkg/log)"]
+    Gen --> AppBin["Compiled User Plexus App (Native Binary or WASM)"]
+    AppBin --> RT["plexus_runtime (pkg/http, RouteRules, Lifecycle)"]
+    RT --> Cache["plexus_cache (pkg/cache Loading/SWR)"]
+    RT --> KV["plexus_kv (pkg/kv, pkg/redis, HTTP adapters)"]
+    RT --> DB["plexus_db (pkg/sql, pkg/bsqlite, pkg/pg)"]
+    RT --> Task["plexus_task (pkg/schedule Cron + TaskRunner)"]
+    RT --> Assets["plexus_assets (deflate, pkg/brotli, ETag)"]
+    RT --> Trace["plexus_trace (pkg/otel, pkg/metrics, pkg/log)"]
 ```
 
 ### Blood Workspace Layout (`workspace.blood`)
 
 | Blood Package | Capability Grants (`caps`) | Blood Dependencies | Replaces (Nitro v3) |
 |---|---|---|---|
-| `pkg/nitrox_types` | `[]` (pure) | `std`, `pkg/semver` | [`src/types/*`](file:///home/antigravity/brandonroberts/nitro/src/types/index.ts) |
-| `pkg/nitrox_config` | `[.Fs, .Env]` | `pkg/config`, `pkg/toml`, `pkg/yaml`, `pkg/semver` | [`src/config/*`](file:///home/antigravity/brandonroberts/nitro/src/config/loader.ts), `c12`, `defu`, `dotenv`, `compatx` |
-| `pkg/nitrox_scan` | `[.Fs]` | `pkg/walk`, `pkg/regex` | [`src/scan.ts`](file:///home/antigravity/brandonroberts/nitro/src/scan.ts), `tinyglobby` |
-| `pkg/nitrox_router` | `[]` (pure) | `pkg/trie`, `std.SecureMap` | [`src/routing.ts`](file:///home/antigravity/brandonroberts/nitro/src/routing.ts), `rou3`, `rou3/compiler`, `h3/rules` |
-| `pkg/nitrox_codegen` | `[.Fs]` | `nitrox_types`, `nitrox_router`, `pkg/html` | [`src/build/virtual/*`](file:///home/antigravity/brandonroberts/nitro/src/build/virtual/_all.ts), `knitwork`, `rendu` AOT compiler |
-| `pkg/nitrox_runtime` | `[.Net, .Clock, .Random, .Fs]` | `pkg/http`, `pkg/ratelimit`, `std.SecureMap` | [`src/runtime/internal/app.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/app.ts), `h3`, `srvx`, `crossws` |
-| `pkg/nitrox_cache` | `[.Clock, .Fs]` | `pkg/cache`, `nitrox_kv` | [`src/runtime/internal/cache.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/cache.ts), `ocache` |
-| `pkg/nitrox_kv` | `[.Fs, .Net]` | `pkg/kv`, `pkg/redis`, `pkg/http` | [`src/runtime/internal/kv.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/kv.ts), `unstorage` |
-| `pkg/nitrox_db` | `[.Fs, .Net, .Clock, .Random]` | `pkg/sql`, `pkg/bsqlite`, `pkg/pg`, `pkg/pool` | [`src/runtime/internal/database.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/database.ts), `db0` |
-| `pkg/nitrox_task` | `[.Clock]` | `pkg/schedule`, `std.tasks` | [`src/runtime/internal/task.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/task.ts), `croner` |
-| `pkg/nitrox_assets` | `[.Fs]` | `std.compress.deflate`, `pkg/brotli`, `pkg/lz4` | [`src/runtime/internal/static.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/static.ts), [`src/utils/compress.ts`](file:///home/antigravity/brandonroberts/nitro/src/utils/compress.ts) |
-| `pkg/nitrox_trace` | `[.Clock, .Net, .Random, .Env]` | `pkg/otel`, `pkg/metrics`, `pkg/log` | `tracingChannel`, `tracingLogger`, [`src/build/virtual/tracing.ts`](file:///home/antigravity/brandonroberts/nitro/src/build/virtual/tracing.ts) |
-| `pkg/nitrox_presets` | `[.Fs, .Process]` | `std.json`, `pkg/toml`, `pkg/xml`, `pkg/tar`, `pkg/zip` | [`src/presets/*`](file:///home/antigravity/brandonroberts/nitro/src/presets/index.ts) |
-| `pkg/nitrox_prerender` | `[.Fs, .Clock, .Net]` | `pkg/http`, `pkg/html`, `nitrox_assets`, `nitrox_router` | [`src/prerender/*`](file:///home/antigravity/brandonroberts/nitro/src/prerender/prerender.ts) |
-| `pkg/nitrox_dev` | `[.Fs, .Net, .Clock, .Process, .Random]` | `pkg/watch`, `pkg/http`, `pkg/ansi`, `pkg/tui` | [`src/dev/*`](file:///home/antigravity/brandonroberts/nitro/src/dev/server.ts) (including `dev/access/*`) |
-| `apps/nitrox` | Full CLI host | `cli`, `nitrox_*` | [`src/cli/*`](file:///home/antigravity/brandonroberts/nitro/src/cli/index.ts) |
+| `pkg/plexus_types` | `[]` (pure) | `std`, `pkg/semver` | [`src/types/*`](file:///home/antigravity/brandonroberts/nitro/src/types/index.ts) |
+| `pkg/plexus_config` | `[.Fs, .Env]` | `pkg/config`, `pkg/toml`, `pkg/yaml`, `pkg/semver` | [`src/config/*`](file:///home/antigravity/brandonroberts/nitro/src/config/loader.ts), `c12`, `defu`, `dotenv`, `compatx` |
+| `pkg/plexus_scan` | `[.Fs]` | `pkg/walk`, `pkg/regex` | [`src/scan.ts`](file:///home/antigravity/brandonroberts/nitro/src/scan.ts), `tinyglobby` |
+| `pkg/plexus_router` | `[]` (pure) | `pkg/trie`, `std.SecureMap` | [`src/routing.ts`](file:///home/antigravity/brandonroberts/nitro/src/routing.ts), `rou3`, `rou3/compiler`, `h3/rules` |
+| `pkg/plexus_codegen` | `[.Fs]` | `plexus_types`, `plexus_router`, `pkg/html` | [`src/build/virtual/*`](file:///home/antigravity/brandonroberts/nitro/src/build/virtual/_all.ts), `knitwork`, `rendu` AOT compiler |
+| `pkg/plexus_runtime` | `[.Net, .Clock, .Random, .Fs]` | `pkg/http`, `pkg/ratelimit`, `std.SecureMap` | [`src/runtime/internal/app.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/app.ts), `h3`, `srvx`, `crossws` |
+| `pkg/plexus_cache` | `[.Clock, .Fs]` | `pkg/cache`, `plexus_kv` | [`src/runtime/internal/cache.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/cache.ts), `ocache` |
+| `pkg/plexus_kv` | `[.Fs, .Net]` | `pkg/kv`, `pkg/redis`, `pkg/http` | [`src/runtime/internal/kv.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/kv.ts), `unstorage` |
+| `pkg/plexus_db` | `[.Fs, .Net, .Clock, .Random]` | `pkg/sql`, `pkg/bsqlite`, `pkg/pg`, `pkg/pool` | [`src/runtime/internal/database.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/database.ts), `db0` |
+| `pkg/plexus_task` | `[.Clock]` | `pkg/schedule`, `std.tasks` | [`src/runtime/internal/task.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/task.ts), `croner` |
+| `pkg/plexus_assets` | `[.Fs]` | `std.compress.deflate`, `pkg/brotli`, `pkg/lz4` | [`src/runtime/internal/static.ts`](file:///home/antigravity/brandonroberts/nitro/src/runtime/internal/static.ts), [`src/utils/compress.ts`](file:///home/antigravity/brandonroberts/nitro/src/utils/compress.ts) |
+| `pkg/plexus_trace` | `[.Clock, .Net, .Random, .Env]` | `pkg/otel`, `pkg/metrics`, `pkg/log` | `tracingChannel`, `tracingLogger`, [`src/build/virtual/tracing.ts`](file:///home/antigravity/brandonroberts/nitro/src/build/virtual/tracing.ts) |
+| `pkg/plexus_presets` | `[.Fs, .Process]` | `std.json`, `pkg/toml`, `pkg/xml`, `pkg/tar`, `pkg/zip` | [`src/presets/*`](file:///home/antigravity/brandonroberts/nitro/src/presets/index.ts) |
+| `pkg/plexus_prerender` | `[.Fs, .Clock, .Net]` | `pkg/http`, `pkg/html`, `plexus_assets`, `plexus_router` | [`src/prerender/*`](file:///home/antigravity/brandonroberts/nitro/src/prerender/prerender.ts) |
+| `pkg/plexus_dev` | `[.Fs, .Net, .Clock, .Process, .Random]` | `pkg/watch`, `pkg/http`, `pkg/ansi`, `pkg/tui` | [`src/dev/*`](file:///home/antigravity/brandonroberts/nitro/src/dev/server.ts) (including `dev/access/*`) |
+| `apps/plexus` | Full CLI host | `cli`, `plexus_*` | [`src/cli/*`](file:///home/antigravity/brandonroberts/nitro/src/cli/index.ts) |
 
 ---
 
@@ -270,10 +270,10 @@ flowchart LR
 ```
 
 ### Phase 0 — Feasibility Spike & Toolchain Harness (COMPLETED · Blood `v0.0.23`)
-- Pinned Blood `v0.0.23` in `workspace.blood` and GitHub Actions CI (`brandonroberts/nitrox`, Ubuntu 24.04 + Clang 18 + `lld`/`wasm-ld`).
+- Pinned Blood `v0.0.23` in `workspace.blood` and GitHub Actions CI (`brandonroberts/plexus`, Ubuntu 24.04 + Clang 18 + `lld`/`wasm-ld`).
 - **Spike 1 (`spikes/hot_reload/`) — GO on Zero-FFI Subprocess Worker Supervisor / NO-GO on `--emit dylib`:**
   - `BLOOD_DAEMON=1 blood build --dev` (`exe`) rebuilds an uncached 1-line route edit in **258–272 ms** (and **7–10 ms** on store cache hits), requires **zero FFI / zero `std.Unsafe`**, enforces compile-time leak-free `PipeChild` cleanup, and provides full OS process crash/trap isolation.
-  - `--emit dylib` took **780 ms** for a 1-line edit (~3× slower) and requires C-FFI (`dlopen`/`dlsym`), so `nitrox dev` will use the zero-FFI worker supervisor architecture.
+  - `--emit dylib` took **780 ms** for a 1-line edit (~3× slower) and requires C-FFI (`dlopen`/`dlsym`), so `plexus dev` will use the zero-FFI worker supervisor architecture.
 - **Spike 2 (`spikes/wasm_abi/`) — GO on `wasm32-unknown-unknown` Binary Fetch ABI:**
   - Compiled freestanding (`caps: []`, zero `std.Unsafe`) HTTP router + `@derive(std.Json)` + `HEAD`/`405 Allow`/`404` + binary echo module to **40.5 KiB** raw / **16.6 KiB** gzip (`--opt z`).
   - Standard Web Fetch shim (`shim.mjs`) is **2,824 B** raw / **1,045 B** gzip, instantiates in **1.85 ms**, and averages **43.8 µs/req** across 1,000 Fetch round-trips.
@@ -334,28 +334,28 @@ flowchart LR
 
 ## 9. Completion Status (Phases 0–7, Examples & Standalone Built Servers Delivered)
 
-- **Repository:** `https://github.com/brandonroberts/nitrox` (private, `main`) — **Phases 0–7, 9 verified examples, and standalone built-server compilation implemented and verified.**
-- **Packages Delivered (16 core workspace members + 2 Phase 0 spikes + 6 Blood example packages + 3 convention app examples):** `pkg/nitrox_types`, `pkg/nitrox_config`, `pkg/nitrox_scan`, `pkg/nitrox_router`, `pkg/nitrox_assets`, `pkg/nitrox_codegen` (including standalone server/WASM package codegen in `server_gen.blood`), `pkg/nitrox_runtime`, `pkg/nitrox_kv`, `pkg/nitrox_cache`, `pkg/nitrox_db`, `pkg/nitrox_task`, `pkg/nitrox_trace`, `pkg/nitrox_dev`, `pkg/nitrox_prerender`, `pkg/nitrox_presets` (all 28 presets + WASM Edge ABI + SSR Service Bridge), and `apps/nitrox` (all 10 CLI commands).
-- **Standalone Built-Server Compilation (`nitrox build`):**
-  - Native / Container / PaaS presets emit an isolated `.nitrox/server_pkg/` Blood package and compile a standalone release ELF binary to `.output/server/nitrox-server` (`405–428 KiB`, or `.output/server/bootstrap` for `aws-lambda`), wiring real user route handlers (`routes/*.blood`, `api/*.blood`), route rules (redirects, CORS preflight, header upserts), `/_openapi.json`, static asset serving from `.output/public`, Vite `index.html` fallback, and chunked-transfer-safe `[services.ssr]` forwarding (`NITROX_SSR_URL` -> `<!--ssr-outlet-->`).
-  - WASM Edge presets (`cloudflare`, `vercel`, `netlify`, `deno`, etc.) emit an isolated `.nitrox/wasm_pkg/` freestanding package (`caps: []`) and compile `.output/server/nitrox_edge.wasm` (`34 KiB` raw for `examples/cloudflare-wasm`) alongside `_nitrox_wasm_shim.mjs`.
+- **Repository:** `https://github.com/brandonroberts/plexus` (private, `main`) — **Phases 0–7, 9 verified examples, and standalone built-server compilation implemented and verified.**
+- **Packages Delivered (16 core workspace members + 2 Phase 0 spikes + 6 Blood example packages + 3 convention app examples):** `pkg/plexus_types`, `pkg/plexus_config`, `pkg/plexus_scan`, `pkg/plexus_router`, `pkg/plexus_assets`, `pkg/plexus_codegen` (including standalone server/WASM package codegen in `server_gen.blood`), `pkg/plexus_runtime`, `pkg/plexus_kv`, `pkg/plexus_cache`, `pkg/plexus_db`, `pkg/plexus_task`, `pkg/plexus_trace`, `pkg/plexus_dev`, `pkg/plexus_prerender`, `pkg/plexus_presets` (all 28 presets + WASM Edge ABI + SSR Service Bridge), and `apps/plexus` (all 10 CLI commands).
+- **Standalone Built-Server Compilation (`plexus build`):**
+  - Native / Container / PaaS presets emit an isolated `.plexus/server_pkg/` Blood package and compile a standalone release ELF binary to `.output/server/plexus-server` (`405–428 KiB`, or `.output/server/bootstrap` for `aws-lambda`), wiring real user route handlers (`routes/*.blood`, `api/*.blood`), route rules (redirects, CORS preflight, header upserts), `/_openapi.json`, static asset serving from `.output/public`, Vite `index.html` fallback, and chunked-transfer-safe `[services.ssr]` forwarding (`PLEXUS_SSR_URL` -> `<!--ssr-outlet-->`).
+  - WASM Edge presets (`cloudflare`, `vercel`, `netlify`, `deno`, etc.) emit an isolated `.plexus/wasm_pkg/` freestanding package (`caps: []`) and compile `.output/server/plexus_edge.wasm` (`34 KiB` raw for `examples/cloudflare-wasm`) alongside `_plexus_wasm_shim.mjs`.
   - Passing `--no-compile` runs scan/codegen/preset/prerender emission via capability-pure `cmd_build_no_compile` without invoking `blood build`.
 - **Verified Results (`./scripts/verify-phase7.sh` + `./examples/verify-examples.sh` + `./spikes/verify-all.sh`):**
   - Security audit: **0** `allow_ffi` / `Ffi` blocks in `pkg/` & `apps/` manifests, **0** `std.Unsafe`, **0** unseeded `Map.new`.
-  - Tests: **50/50** workspace tests passing (`blood test`), **32-seed** property tests passing (`blood test --seeds 0:32`), **`@budget(max_heap_allocs: 0)`** static route proof, **`SimDisk`/`SimFs`** EIO fault-injection proof, and **3 `pkg/verify` finite-state proofs** (`nitrox_cache`, `nitrox_task`, `nitrox_dev`).
-  - Binaries & Performance: **1,163.9 KiB** native `nitrox` CLI (`3.24 ms` cold start, `2.78 ms` `nitrox fetch`), **405–428 KiB** standalone compiled app server binaries, **40.5 KiB raw / 16.6 KiB gzip** freestanding WASM edge module + **1,045 B gzip** Web Fetch shim (`1.29 ms` cold instantiate, `38.7 µs/req` warm round-trip), **10/10** live TCP HTTP/1.1 Nitro v3 parity checks, and **9/9** live examples verified (`hello-world`, `api-routes`, `cloudflare-wasm`, `vite-ssr`, `cached-handler`, `kv-and-database`, `runtime-config`, `tasks-and-cron`, `tracing-and-ssr`).
+  - Tests: **50/50** workspace tests passing (`blood test`), **32-seed** property tests passing (`blood test --seeds 0:32`), **`@budget(max_heap_allocs: 0)`** static route proof, **`SimDisk`/`SimFs`** EIO fault-injection proof, and **3 `pkg/verify` finite-state proofs** (`plexus_cache`, `plexus_task`, `plexus_dev`).
+  - Binaries & Performance: **1,163.9 KiB** native `plexus` CLI (`3.24 ms` cold start, `2.78 ms` `plexus fetch`), **405–428 KiB** standalone compiled app server binaries, **40.5 KiB raw / 16.6 KiB gzip** freestanding WASM edge module + **1,045 B gzip** Web Fetch shim (`1.29 ms` cold instantiate, `38.7 µs/req` warm round-trip), **10/10** live TCP HTTP/1.1 Nitro v3 parity checks, and **9/9** live examples verified (`hello-world`, `api-routes`, `cloudflare-wasm`, `vite-ssr`, `cached-handler`, `kv-and-database`, `runtime-config`, `tasks-and-cron`, `tracing-and-ssr`).
 
 ### Phase Commit Ledger (`main`)
 
 | Commit | Phase / Milestone | Summary |
 | :--- | :--- | :--- |
-| `bd395e1` | Phase 0 | Bootstrap Nitrox workspace & verified hot-reload + WASM Fetch ABI spikes |
-| `8cb7fae` | Phase 1 | `nitrox_types`, `nitrox_config`, `nitrox_scan`, `nitrox_router` |
-| `151b05a` | Phase 2 | `nitrox_assets`, `nitrox_codegen`, `nitrox_runtime` |
-| `71c4533` | Phase 3 | `nitrox_kv`, `nitrox_cache`, `nitrox_db`, `nitrox_task`, `nitrox_trace` + `pkg/verify` proofs |
-| `82c6d50` | Phases 4–6 | `nitrox_dev`, `nitrox_prerender`, 28 `nitrox_presets`, 10-command `nitrox` CLI |
+| `bd395e1` | Phase 0 | Bootstrap Plexus workspace & verified hot-reload + WASM Fetch ABI spikes |
+| `8cb7fae` | Phase 1 | `plexus_types`, `plexus_config`, `plexus_scan`, `plexus_router` |
+| `151b05a` | Phase 2 | `plexus_assets`, `plexus_codegen`, `plexus_runtime` |
+| `71c4533` | Phase 3 | `plexus_kv`, `plexus_cache`, `plexus_db`, `plexus_task`, `plexus_trace` + `pkg/verify` proofs |
+| `82c6d50` | Phases 4–6 | `plexus_dev`, `plexus_prerender`, 28 `plexus_presets`, 10-command `plexus` CLI |
 | `e83e53f` | Phase 7 | Security audit, live HTTP/WASM parity suite, benchmarks, migration guide, CI |
-| `2fc01f8` | Examples | 8 verified Nitrox usage examples + `examples/verify-examples.sh` |
-| `61151fd` | Vite SSR | Verified `examples/vite-ssr` with Nitrox SSR Service Bridge |
-| `a6e4671` | Built Server | Real standalone native (`nitrox-server` / `bootstrap`) & WASM (`nitrox_edge.wasm`) compilation in `nitrox build` |
+| `2fc01f8` | Examples | 8 verified Plexus usage examples + `examples/verify-examples.sh` |
+| `61151fd` | Vite SSR | Verified `examples/vite-ssr` with Plexus SSR Service Bridge |
+| `a6e4671` | Built Server | Real standalone native (`plexus-server` / `bootstrap`) & WASM (`plexus_edge.wasm`) compilation in `plexus build` |
 

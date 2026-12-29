@@ -1,0 +1,11 @@
+name = "tracing-and-ssr-example"
+compatibility_date = "2026-12-23"
+
+[tracing]
+enabled = true
+logger = true
+service_name = "plexus-ssr-demo"
+sample_ratio_pct = 100
+
+[services.ssr]
+upstream_url = "http://127.0.0.1:5173"

@@ -1,0 +1,8 @@
+Package {
+    name: "plexus_config"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+    ]
+    caps: [.Fs, .Env]
+    test_caps: [.Fs, .Env]
+}

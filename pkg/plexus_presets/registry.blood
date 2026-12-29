@@ -1,0 +1,251 @@
+namespace plexus.presets
+
+@derive(Copy, Eq, Show)
+pub enum PresetTier {
+    CoreNative
+    CoreServerless
+    CoreWasmEdge
+    StaticOrInternal
+    ExtendedPaaS
+    ExtendedWasmEdge
+}
+
+@derive(Eq, Show)
+pub struct PresetDescriptor {
+    pub id: plexus.types.PresetId
+    pub canonical_name: str
+    pub tier: PresetTier
+    pub target_triple: str
+    pub emit_kind: str
+    pub preview_cmd: str
+    pub deploy_cmd: str
+    pub output_entry: str
+}
+
+/// Returns the descriptor for any of the 28 Nitro v3 deployment presets (+ 3 internal presets).
+pub fn describe_preset(id: plexus.types.PresetId) -> PresetDescriptor {
+    match id {
+        // Core 7 Presets (Phases 5-6)
+        .Standard => PresetDescriptor {
+            id, canonical_name: "standard", tier: .CoreNative,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "./.output/server/plexus-server",
+            output_entry: "server/plexus-server",
+        }
+        .Docker => PresetDescriptor {
+            id, canonical_name: "docker", tier: .CoreNative,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "docker build -f .output/Dockerfile -t plexus-app . && docker run -p 3000:3000 plexus-app",
+            deploy_cmd: "docker push plexus-app",
+            output_entry: "Dockerfile",
+        }
+        .AwsLambda => PresetDescriptor {
+            id, canonical_name: "aws-lambda", tier: .CoreServerless,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "sam local start-api",
+            deploy_cmd: "sam deploy",
+            output_entry: "server/bootstrap",
+        }
+        .Cloudflare => PresetDescriptor {
+            id, canonical_name: "cloudflare", tier: .CoreWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx wrangler dev --config .output/wrangler.json",
+            deploy_cmd: "npx wrangler deploy --config .output/wrangler.json",
+            output_entry: "server/index.mjs",
+        }
+        .Vercel => PresetDescriptor {
+            id, canonical_name: "vercel", tier: .CoreWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx vercel dev",
+            deploy_cmd: "npx vercel deploy --prebuilt",
+            output_entry: ".vercel/output/config.json",
+        }
+        .Netlify => PresetDescriptor {
+            id, canonical_name: "netlify", tier: .CoreWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx netlify dev",
+            deploy_cmd: "npx netlify deploy --prod",
+            output_entry: "netlify/edge-functions/plexus.mjs",
+        }
+        .Static => PresetDescriptor {
+            id, canonical_name: "static", tier: .StaticOrInternal,
+            target_triple: "none", emit_kind: "static",
+            preview_cmd: "plexus preview",
+            deploy_cmd: "upload .output/public/",
+            output_entry: "public/index.html",
+        }
+        // Internal presets
+        .NitroDev => PresetDescriptor {
+            id, canonical_name: "nitro-dev", tier: .StaticOrInternal,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "plexus dev", deploy_cmd: "", output_entry: "dev/worker",
+        }
+        .NitroPrerender => PresetDescriptor {
+            id, canonical_name: "nitro-prerender", tier: .StaticOrInternal,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "plexus preview", deploy_cmd: "", output_entry: "public/index.html",
+        }
+        .NitroServe => PresetDescriptor {
+            id, canonical_name: "nitro-serve", tier: .StaticOrInternal,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "plexus serve", deploy_cmd: "", output_entry: "server/plexus-server",
+        }
+        // Extended 21 Presets (Phase 7)
+        .Node => PresetDescriptor {
+            id, canonical_name: "node", tier: .ExtendedPaaS,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server", deploy_cmd: "./.output/server/plexus-server",
+            output_entry: "server/plexus-server",
+        }
+        .Bun => PresetDescriptor {
+            id, canonical_name: "bun", tier: .ExtendedPaaS,
+            target_triple: "native", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server", deploy_cmd: "./.output/server/plexus-server",
+            output_entry: "server/plexus-server",
+        }
+        .Deno => PresetDescriptor {
+            id, canonical_name: "deno", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "deno run --allow-net --allow-read .output/server/index.mjs",
+            deploy_cmd: "deployctl deploy .output/server/index.mjs",
+            output_entry: "server/index.mjs",
+        }
+        .AwsAmplify => PresetDescriptor {
+            id, canonical_name: "aws-amplify", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/compute/default/plexus-server",
+            deploy_cmd: "amplify publish",
+            output_entry: "deploy-manifest.json",
+        }
+        .Azure => PresetDescriptor {
+            id, canonical_name: "azure", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx swa start .output/public",
+            deploy_cmd: "npx swa deploy .output/public",
+            output_entry: "staticwebapp.config.json",
+        }
+        .Firebase => PresetDescriptor {
+            id, canonical_name: "firebase", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx firebase emulators:start",
+            deploy_cmd: "npx firebase deploy",
+            output_entry: "firebase.json",
+        }
+        .EdgeOne => PresetDescriptor {
+            id, canonical_name: "edgeone", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "edgeone pages dev",
+            deploy_cmd: "edgeone pages deploy",
+            output_entry: "edge-functions/plexus.mjs",
+        }
+        .DigitalOcean => PresetDescriptor {
+            id, canonical_name: "digitalocean", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "doctl apps create --spec .output/app.yaml",
+            output_entry: "app.yaml",
+        }
+        .Heroku => PresetDescriptor {
+            id, canonical_name: "heroku", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "git push heroku main",
+            output_entry: "Procfile",
+        }
+        .Koyeb => PresetDescriptor {
+            id, canonical_name: "koyeb", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "koyeb app init",
+            output_entry: "Dockerfile",
+        }
+        .Render => PresetDescriptor {
+            id, canonical_name: "render.com", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "render deploy",
+            output_entry: "render.yaml",
+        }
+        .Flightcontrol => PresetDescriptor {
+            id, canonical_name: "flightcontrol", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "flightcontrol deploy",
+            output_entry: "flightcontrol.json",
+        }
+        .Zeabur => PresetDescriptor {
+            id, canonical_name: "zeabur", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "npx zeabur deploy",
+            output_entry: "zbpack.json",
+        }
+        .Zerops => PresetDescriptor {
+            id, canonical_name: "zerops", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "zcli push",
+            output_entry: "zerops.yml",
+        }
+        .Alwaysdata => PresetDescriptor {
+            id, canonical_name: "alwaysdata", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-gnu", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "rsync -av .output/ alwaysdata:~/www/",
+            output_entry: "server/plexus-server",
+        }
+        .Cleavr => PresetDescriptor {
+            id, canonical_name: "cleavr", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-gnu", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "cleavr deploy",
+            output_entry: "server/plexus-server",
+        }
+        .Upsun => PresetDescriptor {
+            id, canonical_name: "upsun", tier: .ExtendedPaaS,
+            target_triple: "x86_64-unknown-linux-musl", emit_kind: "exe",
+            preview_cmd: "./.output/server/plexus-server",
+            deploy_cmd: "upsun push",
+            output_entry: ".upsun/config.yaml",
+        }
+        .Iis => PresetDescriptor {
+            id, canonical_name: "iis", tier: .ExtendedPaaS,
+            target_triple: "x86_64-pc-windows-msvc", emit_kind: "exe",
+            preview_cmd: ".output\\server\\plexus-server.exe",
+            deploy_cmd: "msdeploy",
+            output_entry: "web.config",
+        }
+        .Genezio => PresetDescriptor {
+            id, canonical_name: "genezio", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "genezio local",
+            deploy_cmd: "genezio deploy",
+            output_entry: "genezio.yaml",
+        }
+        .Stormkit => PresetDescriptor {
+            id, canonical_name: "stormkit", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx stormkit dev",
+            deploy_cmd: "npx stormkit deploy",
+            output_entry: "server/index.mjs",
+        }
+        .Zephyr => PresetDescriptor {
+            id, canonical_name: "zephyr", tier: .ExtendedWasmEdge,
+            target_triple: "wasm32-unknown-unknown", emit_kind: "cdylib",
+            preview_cmd: "npx zephyr dev",
+            deploy_cmd: "npx zephyr deploy",
+            output_entry: "zephyr.json",
+        }
+    }
+}
+
+/// Returns all 28 public deployment preset IDs (matching Nitro v3.0.26122300).
+pub fn all_public_presets() -> Vec<plexus.types.PresetId> {
+    [
+        .Standard, .Docker, .AwsLambda, .Cloudflare, .Vercel, .Netlify, .Static,
+        .Node, .Bun, .Deno, .AwsAmplify, .Azure, .Firebase, .EdgeOne,
+        .DigitalOcean, .Heroku, .Koyeb, .Render, .Flightcontrol, .Zeabur, .Zerops,
+        .Alwaysdata, .Cleavr, .Upsun, .Iis, .Genezio, .Stormkit, .Zephyr,
+    ]
+}

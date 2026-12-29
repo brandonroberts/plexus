@@ -1,0 +1,23 @@
+name = "vite-ssr-example"
+compatibility_date = "2026-12-23"
+preset = "standard"
+renderer_template = "index.html"
+
+[server]
+host = "127.0.0.1"
+port = 3000
+
+[route_rules."/api/**"]
+cors = true
+
+[route_rules."/api/**".headers]
+x-powered-by = "plexus"
+
+[services.ssr]
+upstream_url = "http://127.0.0.1:5173"
+entry = "src/entry-server.ts"
+
+[open_api]
+enabled = true
+title = "Plexus + Vite SSR API"
+version = "1.0.0"

@@ -1,8 +1,0 @@
-Package {
-    name: "nitrox_trace"
-    deps: [
-        Dep { name: "nitrox_types", caps: [] },
-    ]
-    caps: [.Clock, .Net, .Random, .Env]
-    test_caps: [.Clock, .Net, .Random, .Env]
-}

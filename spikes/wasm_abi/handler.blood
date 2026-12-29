@@ -1,6 +1,6 @@
 namespace spike.wasm
 
-// Compact binary wire protocol shared between Nitrox WASM modules and edge JS Fetch shims:
+// Compact binary wire protocol shared between Plexus WASM modules and edge JS Fetch shims:
 //
 // Request frame (little-endian):
 //   u16 method_len | method bytes
@@ -15,7 +15,7 @@ namespace spike.wasm
 //     u16 val_len | val bytes
 //   u32 body_len | body bytes
 //
-// Return value of `nitrox_handle(req, mut out) -> u64`:
+// Return value of `plexus_handle(req, mut out) -> u64`:
 //   High 32 bits: 0 = ok, 1 = output buffer too small (low 32 bits = required length), 2 = bad request
 //   Low 32 bits:  bytes written (or required length when high bits == 1)
 
@@ -63,7 +63,7 @@ fn read_u32_le(buf: [u8], pos: u64) -> Option<u32> {
 fn json_response(status: u16, json: str, move extra_headers: Vec<Header>) -> Response {
     let headers: Vec<Header> = [
         Header { key: "content-type", val: "application/json; charset=utf-8" },
-        Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+        Header { key: "x-powered-by", val: "plexus-blood-wasm" },
     ]
     for h in move extra_headers {
         headers.push(move h)
@@ -76,7 +76,7 @@ fn route(method: str, path: str, body: [u8]) -> Response {
     if path == "/" {
         if method == "GET" || method == "HEAD" {
             let payload = HelloPayload {
-                framework: "nitrox"
+                framework: "plexus"
                 greeting: "hello from blood wasm"
                 runtime: "wasm32-unknown-unknown"
             }
@@ -86,7 +86,7 @@ fn route(method: str, path: str, body: [u8]) -> Response {
                 status: 200u16
                 headers: [
                     Header { key: "content-type", val: "application/json; charset=utf-8" },
-                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                    Header { key: "x-powered-by", val: "plexus-blood-wasm" },
                 ]
                 body: out_body
             }
@@ -105,7 +105,7 @@ fn route(method: str, path: str, body: [u8]) -> Response {
         let name: view str = path[prefix.len()..path.len()]
         if method == "GET" || method == "HEAD" {
             let payload = HelloPayload {
-                framework: "nitrox"
+                framework: "plexus"
                 greeting: "hello, $name!"
                 runtime: "wasm32-unknown-unknown"
             }
@@ -115,7 +115,7 @@ fn route(method: str, path: str, body: [u8]) -> Response {
                 status: 200u16
                 headers: [
                     Header { key: "content-type", val: "application/json; charset=utf-8" },
-                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                    Header { key: "x-powered-by", val: "plexus-blood-wasm" },
                 ]
                 body: out_body
             }
@@ -139,7 +139,7 @@ fn route(method: str, path: str, body: [u8]) -> Response {
                 status: 200u16
                 headers: [
                     Header { key: "content-type", val: "application/octet-stream" },
-                    Header { key: "x-powered-by", val: "nitrox-blood-wasm" },
+                    Header { key: "x-powered-by", val: "plexus-blood-wasm" },
                 ]
                 body: echoed
             }
@@ -203,19 +203,19 @@ pub fn handle_frame(req: [u8], mut out: [u8]) -> u64 {
     bytes.len
 }
 
-@export("nitrox_handle")
-pub fn nitrox_handle(req: [u8], mut out: [u8]) -> u64 {
+@export("plexus_handle")
+pub fn plexus_handle(req: [u8], mut out: [u8]) -> u64 {
     handle_frame(req, mut out)
 }
 
-@export("nitrox_root")
+@export("plexus_root")
 pub fn root(flag: u32) -> u32 {
-    if flag == 0x4e54_5258 {
+    if flag == 0x504c_5853 {
         let empty: [u8; 0] = []
         let out: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
-        let _ = nitrox_handle(empty, mut out)
+        let _ = plexus_handle(empty, mut out)
     }
-    0x4e54_5258
+    0x504c_5853
 }
 
 fn encode_test_req(method: str, path: str, body: str) -> Vec<u8> {
@@ -235,13 +235,13 @@ fn encode_test_req(method: str, path: str, body: str) -> Vec<u8> {
 test "wasm handler routes GET, dynamic params, POST echo, 405, and 404" {
     let out = Vec.filled<u8>(4096, 0u8)
 
-    let r1 = encode_test_req("GET", "/api/hello/nitrox", "")
+    let r1 = encode_test_req("GET", "/api/hello/plexus", "")
     let res1 = handle_frame(r1.view_of(), mut out.items.slice_mut(0, 4096))
     assert (res1 >> 32u64) == 0u64
     let status1 = read_u16_le(out.view_of(), 0) ?? 0u16
     assert status1 == 200u16
 
-    let r2 = encode_test_req("DELETE", "/api/hello/nitrox", "")
+    let r2 = encode_test_req("DELETE", "/api/hello/plexus", "")
     let res2 = handle_frame(r2.view_of(), mut out.items.slice_mut(0, 4096))
     assert (res2 >> 32u64) == 0u64
     let status2 = read_u16_le(out.view_of(), 0) ?? 0u16

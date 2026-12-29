@@ -25,7 +25,7 @@ trap 'blood daemon stop >/dev/null 2>&1 || true' EXIT
 BLOOD_DAEMON=1 ./out/supervisor "$BLOOD_BIN" "$ROOT_DIR"
 
 echo "==> 3. Phase 0 Spike 2: wasm32-unknown-unknown Fetch ABI"
-blood build spike.wasm.root --target wasm32-unknown-unknown --emit cdylib --opt z -o out/nitrox_edge.wasm
-node spikes/wasm_abi/verify.mjs out/nitrox_edge.wasm
+blood build spike.wasm.root --target wasm32-unknown-unknown --emit cdylib --opt z -o out/plexus_edge.wasm
+node spikes/wasm_abi/verify.mjs out/plexus_edge.wasm
 
 echo "==> All Phase 0 spikes verified!"

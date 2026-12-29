@@ -1,0 +1,23 @@
+Package {
+    name: "plexus_cli"
+    entry: "plexus.cli.main"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+        Dep { name: "plexus_config", caps: [.Fs, .Env] },
+        Dep { name: "plexus_scan", caps: [.Fs] },
+        Dep { name: "plexus_router", caps: [] },
+        Dep { name: "plexus_assets", caps: [.Fs] },
+        Dep { name: "plexus_codegen", caps: [.Fs] },
+        Dep { name: "plexus_runtime", caps: [.Net, .Clock, .Random, .Fs] },
+        Dep { name: "plexus_kv", caps: [.Fs, .Net] },
+        Dep { name: "plexus_cache", caps: [.Clock, .Fs, .Net] },
+        Dep { name: "plexus_db", caps: [.Fs, .Net, .Clock, .Random] },
+        Dep { name: "plexus_task", caps: [.Clock] },
+        Dep { name: "plexus_trace", caps: [.Clock, .Net, .Random, .Env] },
+        Dep { name: "plexus_dev", caps: [.Fs, .Net, .Clock, .Process, .Random] },
+        Dep { name: "plexus_prerender", caps: [.Fs, .Clock, .Net, .Random] },
+        Dep { name: "plexus_presets", caps: [.Fs, .Net, .Process, .Clock, .Random] },
+    ]
+    caps: [.Fs, .Net, .Clock, .Process, .Random, .Env, .Stdio]
+    test_caps: [.Fs, .Net, .Clock, .Process, .Random, .Env, .Stdio]
+}

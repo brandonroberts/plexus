@@ -1,0 +1,311 @@
+namespace plexus.types
+
+// Refinement types enforcing Plexus protocol and configuration invariants.
+pub type Port = u16 where self >= 1
+pub type HttpStatus = u16 where self >= 100 && self <= 599
+pub type MaxBodyBytes = u64 where self > 0 && self <= 1_073_741_824
+
+@derive(Copy, Eq, Show)
+pub enum ParseError {
+    InvalidDate
+    InvalidMethod
+    InvalidPort
+    InvalidStatus
+    InvalidPreset
+}
+
+/// YYYY-MM-DD compatibility date (mirrors Nitro v3's `compatx` compatibilityDate).
+@derive(Copy, Eq, Show)
+pub struct CompatDate {
+    pub year: u16
+    pub month: u8
+    pub day: u8
+}
+
+pub fn CompatDate.default() -> CompatDate {
+    CompatDate { year: 2026u16, month: 12u8, day: 23u8 }
+}
+
+pub fn CompatDate.parse(s: str) -> CompatDate fails { ParseError } {
+    let trimmed = s.trim()
+    if trimmed.len() != 10 { fail .InvalidDate }
+    if trimmed.byte(4) != 45u8 || trimmed.byte(7) != 45u8 { fail .InvalidDate }
+    let ys = trimmed[0..4]
+    let ms = trimmed[5..7]
+    let ds = trimmed[8..10]
+    let y = try { std.num.parse_u64(ys)? } catch { _ => fail .InvalidDate }
+    let m = try { std.num.parse_u64(ms)? } catch { _ => fail .InvalidDate }
+    let d = try { std.num.parse_u64(ds)? } catch { _ => fail .InvalidDate }
+    if y < 2020 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31 {
+        fail .InvalidDate
+    }
+    CompatDate { year: y.to_u16(), month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn CompatDate.ordinal(d: CompatDate) -> u32 {
+    d.year.to_u32() * 10000u32 + d.month.to_u32() * 100u32 + d.day.to_u32()
+}
+
+pub fn CompatDate.is_at_least(d: CompatDate, threshold: CompatDate) -> bool {
+    d.ordinal() >= threshold.ordinal()
+}
+
+pub fn CompatDate.format(d: CompatDate) -> str {
+    let m = if d.month < 10u8 { "0${d.month}" } else { "${d.month}" }
+    let day = if d.day < 10u8 { "0${d.day}" } else { "${d.day}" }
+    "${d.year}-$m-$day"
+}
+
+@derive(Copy, Eq, Show)
+pub enum HttpMethod {
+    Get
+    Head
+    Post
+    Put
+    Patch
+    Delete
+    Options
+    Any
+}
+
+pub fn HttpMethod.parse(s: str) -> HttpMethod fails { ParseError } {
+    match s.trim() {
+        "GET" | "get" => .Get
+        "HEAD" | "head" => .Head
+        "POST" | "post" => .Post
+        "PUT" | "put" => .Put
+        "PATCH" | "patch" => .Patch
+        "DELETE" | "delete" => .Delete
+        "OPTIONS" | "options" => .Options
+        "" | "*" | "ALL" | "all" => .Any
+        _ => fail .InvalidMethod
+    }
+}
+
+pub fn HttpMethod.as_str(m: HttpMethod) -> str {
+    match m {
+        .Get => "GET"
+        .Head => "HEAD"
+        .Post => "POST"
+        .Put => "PUT"
+        .Patch => "PATCH"
+        .Delete => "DELETE"
+        .Options => "OPTIONS"
+        .Any => "*"
+    }
+}
+
+pub fn HttpMethod.matches(route_method: HttpMethod, req_method: HttpMethod) -> bool {
+    match route_method {
+        .Any => true
+        .Get => req_method == .Get || req_method == .Head
+        _ => route_method == req_method
+    }
+}
+
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub fn Header.new(name: str, value: str) -> Header {
+    Header { name: name.clone(), value: value.clone() }
+}
+
+pub fn ascii_lower_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        let lb = if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+        if la != lb { return false }
+    }
+    true
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub struct Request {
+    pub method: HttpMethod
+    pub path: str
+    pub query: str
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+    pub remote_addr: str
+    pub is_local: bool
+    pub is_ws_upgrade: bool
+}
+
+pub fn Request.get(path: str) -> Request {
+    Request {
+        method: .Get
+        path: path.clone()
+        query: ""
+        headers: []
+        body: []
+        remote_addr: "127.0.0.1"
+        is_local: true
+        is_ws_upgrade: false
+    }
+}
+
+pub fn Request.new(method: HttpMethod, path: str, query: str, move headers: Vec<Header>, move body: Vec<u8>) -> Request {
+    let is_ws = false
+    for h in headers {
+        if ascii_lower_eq(h.name, "upgrade") && ascii_lower_eq(h.value.trim(), "websocket") {
+            is_ws = true
+        }
+    }
+    Request {
+        method
+        path: path.clone()
+        query: query.clone()
+        headers
+        body
+        remote_addr: "127.0.0.1"
+        is_local: true
+        is_ws_upgrade: is_ws
+    }
+}
+
+pub fn Request.header(req: Request, name: str) -> Option<str> {
+    for h in req.headers {
+        if ascii_lower_eq(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+pub fn Request.body_text(req: Request) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(req.body.view_of())?
+}
+
+pub struct Response {
+    pub status: u16
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+}
+
+pub fn Response.new(status: u16, move headers: Vec<Header>, move body: Vec<u8>) -> Response {
+    Response { status, headers, body }
+}
+
+pub fn Response.ok_text(text: str) -> Response {
+    Response {
+        status: 200u16
+        headers: [Header.new("content-type", "text/plain; charset=utf-8")]
+        body: std.bytes.of_str(text)
+    }
+}
+
+pub fn Response.ok_html(html: str) -> Response {
+    Response {
+        status: 200u16
+        headers: [Header.new("content-type", "text/html; charset=utf-8")]
+        body: std.bytes.of_str(html)
+    }
+}
+
+pub fn Response.ok_json(json: str) -> Response {
+    Response {
+        status: 200u16
+        headers: [Header.new("content-type", "application/json; charset=utf-8")]
+        body: std.bytes.of_str(json)
+    }
+}
+
+pub fn Response.status_json(status: u16, json: str) -> Response {
+    Response {
+        status
+        headers: [Header.new("content-type", "application/json; charset=utf-8")]
+        body: std.bytes.of_str(json)
+    }
+}
+
+pub fn Response.redirect(location: str, status: u16) -> Response {
+    let code = if status >= 300u16 && status <= 399u16 { status } else { 307u16 }
+    Response {
+        status: code
+        headers: [Header.new("location", location)]
+        body: []
+    }
+}
+
+pub fn Response.error_json(status: u16, message: str) -> Response {
+    let escaped = message.replace("\\", "\\\\").replace("\"", "\\\"")
+    let body = "{\"error\":true,\"statusCode\":$status,\"message\":\"$escaped\"}"
+    Response.status_json(status, body)
+}
+
+pub fn Response.set_header(mut resp: Response, name: str, value: str) {
+    for i in 0..resp.headers.len() {
+        if ascii_lower_eq(resp.headers[i].name, name) {
+            resp.headers[i] = Header.new(name, value)
+            return
+        }
+    }
+    resp.headers.push(Header.new(name, value))
+}
+
+pub fn Response.append_header(mut resp: Response, name: str, value: str) {
+    resp.headers.push(Header.new(name, value))
+}
+
+pub fn Response.header(resp: Response, name: str) -> Option<str> {
+    for h in resp.headers {
+        if ascii_lower_eq(h.name, name) {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+pub fn Response.body_text(resp: Response) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(resp.body.view_of())?
+}
+
+pub fn status_text(code: u16) -> str {
+    match code {
+        101u16 => "Switching Protocols"
+        200u16 => "OK"
+        201u16 => "Created"
+        202u16 => "Accepted"
+        204u16 => "No Content"
+        206u16 => "Partial Content"
+        301u16 => "Moved Permanently"
+        302u16 => "Found"
+        304u16 => "Not Modified"
+        307u16 => "Temporary Redirect"
+        308u16 => "Permanent Redirect"
+        400u16 => "Bad Request"
+        401u16 => "Unauthorized"
+        403u16 => "Forbidden"
+        404u16 => "Not Found"
+        405u16 => "Method Not Allowed"
+        408u16 => "Request Timeout"
+        413u16 => "Payload Too Large"
+        416u16 => "Range Not Satisfiable"
+        426u16 => "Upgrade Required"
+        429u16 => "Too Many Requests"
+        500u16 => "Internal Server Error"
+        501u16 => "Not Implemented"
+        502u16 => "Bad Gateway"
+        503u16 => "Service Unavailable"
+        504u16 => "Gateway Timeout"
+        _ => "Unknown"
+    }
+}

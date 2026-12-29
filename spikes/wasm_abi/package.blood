@@ -3,5 +3,5 @@ Package {
     entry: "spike.wasm.root"
     caps: []
     test_caps: []
-    ffi: Ffi { symbols: ["nitrox_*"] }
+    ffi: Ffi { symbols: ["plexus_*"] }
 }

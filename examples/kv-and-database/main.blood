@@ -1,22 +1,22 @@
 namespace example.kv_db
 
 /// Demonstrates prefix-mounted KV (`cache:*` atomic FS + `sessions:*` memory)
-/// alongside parameterized transactional SQL (`nitrox_db`).
+/// alongside parameterized transactional SQL (`plexus_db`).
 pub fn run_demo(kv_dir: str, sip_key: std.crypto.SipKey) -> str
     needs { std.sys.Fs }
-    fails { std.sys.IoError, std.Malformed, nitrox.kv.KvError, nitrox.db.DbError }
+    fails { std.sys.IoError, std.Malformed, plexus.kv.KvError, plexus.db.DbError }
 {
-    let mounts: Vec<nitrox.types.KvMountConfig> = [
-        nitrox.types.KvMountConfig { mount_point: "cache", driver: "fs", base_path: kv_dir.clone(), url: "" },
-        nitrox.types.KvMountConfig { mount_point: "sessions", driver: "memory", base_path: "", url: "" },
+    let mounts: Vec<plexus.types.KvMountConfig> = [
+        plexus.types.KvMountConfig { mount_point: "cache", driver: "fs", base_path: kv_dir.clone(), url: "" },
+        plexus.types.KvMountConfig { mount_point: "sessions", driver: "memory", base_path: "", url: "" },
     ]
-    let kv = nitrox.kv.MountedKv.new(mounts, sip_key)
+    let kv = plexus.kv.MountedKv.new(mounts, sip_key)
     kv.set_bytes("cache:homepage", move std.bytes.of_str("<h1>Cached</h1>"))?
     kv.set_bytes("sessions:user-1", move std.bytes.of_str("active"))?
 
-    let db = nitrox.db.MemSqlDb.new(.Sqlite)
+    let db = plexus.db.MemSqlDb.new(.Sqlite)
     db.create_table("orders", move ["id", "customer", "status"])?
-    let _ = nitrox.db.bind_query("INSERT INTO orders VALUES (?, ?, ?)", move [.Int(101i64), .Text("ada"), .Text("paid")])?
+    let _ = plexus.db.bind_query("INSERT INTO orders VALUES (?, ?, ?)", move [.Int(101i64), .Text("ada"), .Text("paid")])?
     db.begin()?
     db.insert("orders", move [.Int(101i64), .Text("ada"), .Text("paid")])?
     db.commit()?
@@ -35,12 +35,12 @@ pub fn run_demo(kv_dir: str, sip_key: std.crypto.SipKey) -> str
 }
 
 pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Random }
-    fails { std.sys.IoError, std.Malformed, nitrox.kv.KvError, nitrox.db.DbError }
+    fails { std.sys.IoError, std.Malformed, plexus.kv.KvError, plexus.db.DbError }
 {
     let key = try { std.crypto.SipKey.random()? } catch {
         _ => std.crypto.SipKey.from_bytes([2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8])
     }
-    let summary = run_demo("/tmp/nitrox-example-kv", key)?
+    let summary = run_demo("/tmp/plexus-example-kv", key)?
     std.sys.Stdio.write_out("$summary\n")?
 }
 

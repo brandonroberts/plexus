@@ -1,0 +1,163 @@
+namespace plexus.db
+
+@derive(Copy, Eq, Show)
+pub enum DbError {
+    PlaceholderMismatch
+    TableNotFound
+    TableAlreadyExists
+    NoActiveTransaction
+    TransactionAlreadyActive
+    InvalidSql
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dialect {
+    Sqlite
+    Postgres
+    D1Http
+    LibSqlHttp
+}
+
+pub fn Dialect.parse(s: str) -> Dialect {
+    match plexus.types.ascii_lower(s.trim()) {
+        "postgres" | "postgresql" | "pg" => .Postgres
+        "d1" | "cloudflare-d1" => .D1Http
+        "libsql" | "turso" => .LibSqlHttp
+        _ => .Sqlite
+    }
+}
+
+/// Typed SQL parameter value — values are strictly bound, never interpolated into SQL text.
+@derive(Eq, Show)
+pub enum SqlValue {
+    Null
+    Int(i64)
+    Text(str)
+    Bool(bool)
+    Blob(Vec<u8>)
+}
+
+@derive(Eq, Show)
+pub struct BoundQuery {
+    pub sql: str
+    pub params: Vec<SqlValue>
+}
+
+/// Counts `?` placeholders outside single-quoted string literals and validates parameter arity.
+pub fn bind_query(sql: str, move params: Vec<SqlValue>) -> BoundQuery fails { DbError } {
+    let in_str = false
+    let expected: u64 = 0
+    for i in 0..sql.len() {
+        let b = sql.byte(i)
+        if b == 39u8 {
+            in_str = !in_str
+        } else if b == 63u8 && !in_str {
+            expected += 1
+        }
+    }
+    if expected != params.len() {
+        fail .PlaceholderMismatch
+    }
+    BoundQuery { sql: sql.clone(), params }
+}
+
+@derive(Eq, Show)
+pub struct Row {
+    pub columns: Vec<str>
+    pub values: Vec<SqlValue>
+}
+
+pub fn Row.get(r: Row, col: str) -> Option<SqlValue> {
+    for i in 0..r.columns.len() {
+        if r.columns[i] == col && i < r.values.len() {
+            return .Some(r.values[i].clone())
+        }
+    }
+    .None
+}
+
+@derive(Eq, Show)
+struct Table {
+    name: str
+    columns: Vec<str>
+    rows: Vec<Row>
+}
+
+/// Pure-Blood transactional in-memory SQL store for deterministic testing & embedded workloads.
+/// Supports schema creation, parameterized inserts, equality filtering, deletes, and ACID rollback.
+pub struct MemSqlDb {
+    pub dialect: Dialect
+    tables: Vec<Table>
+    tx_snapshot: Option<Vec<Table>>
+}
+
+pub fn MemSqlDb.new(dialect: Dialect) -> MemSqlDb {
+    MemSqlDb { dialect, tables: [], tx_snapshot: .None }
+}
+
+pub fn MemSqlDb.create_table(mut db: MemSqlDb, name: str, move columns: Vec<str>) fails { DbError } {
+    for t in db.tables {
+        if t.name == name { fail .TableAlreadyExists }
+    }
+    db.tables.push(Table { name: name.clone(), columns, rows: [] })
+}
+
+pub fn MemSqlDb.insert(mut db: MemSqlDb, table_name: str, move values: Vec<SqlValue>) fails { DbError } {
+    for i in 0..db.tables.len() {
+        if db.tables[i].name == table_name {
+            if values.len() != db.tables[i].columns.len() {
+                fail .PlaceholderMismatch
+            }
+            let cols = db.tables[i].columns.clone()
+            db.tables[i].rows.push(Row { columns: cols, values })
+            return
+        }
+    }
+    fail .TableNotFound
+}
+
+pub fn MemSqlDb.select_where_eq(
+    db: MemSqlDb,
+    table_name: str,
+    col_name: str,
+    expected: SqlValue,
+) -> Vec<Row> fails { DbError } {
+    for t in db.tables {
+        if t.name == table_name {
+            let out: Vec<Row> = []
+            for r in t.rows {
+                if r.get(col_name) == .Some(expected.clone()) {
+                    out.push(r.clone())
+                }
+            }
+            return out
+        }
+    }
+    fail .TableNotFound
+}
+
+pub fn MemSqlDb.row_count(db: MemSqlDb, table_name: str) -> u64 fails { DbError } {
+    for t in db.tables {
+        if t.name == table_name { return t.rows.len() }
+    }
+    fail .TableNotFound
+}
+
+pub fn MemSqlDb.begin(mut db: MemSqlDb) fails { DbError } {
+    if db.tx_snapshot is .Some(_) { fail .TransactionAlreadyActive }
+    db.tx_snapshot = .Some(db.tables.clone())
+}
+
+pub fn MemSqlDb.commit(mut db: MemSqlDb) fails { DbError } {
+    if db.tx_snapshot is .None { fail .NoActiveTransaction }
+    db.tx_snapshot = .None
+}
+
+pub fn MemSqlDb.rollback(mut db: MemSqlDb) fails { DbError } {
+    let taken = std.mem.take(mut db.tx_snapshot)
+    if taken is .Some(snap) {
+        db.tables = snap
+    } else {
+        fail .NoActiveTransaction
+    }
+}

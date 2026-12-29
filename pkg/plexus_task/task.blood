@@ -1,0 +1,151 @@
+namespace plexus.task
+
+@derive(Copy, Eq, Show)
+pub enum TaskError {
+    NotFound
+    ShuttingDown
+    InvalidCron
+}
+
+@derive(Copy, Eq, Show)
+pub enum StartOutcome {
+    Started
+    DeduplicatedInFlight
+}
+
+/// Manages registered tasks, concurrent same-name deduplication (`__runningTasks__` parity),
+/// and graceful shutdown coordination.
+pub struct TaskRunner {
+    pub registered: Vec<str>
+    pub running: Vec<str>
+    pub shutting_down: bool
+    pub runs_started: u64
+    pub runs_deduped: u64
+}
+
+pub fn TaskRunner.new(registered: Vec<str>) -> TaskRunner {
+    TaskRunner {
+        registered: registered.clone()
+        running: []
+        shutting_down: false
+        runs_started: 0
+        runs_deduped: 0
+    }
+}
+
+pub fn TaskRunner.begin_run(mut r: TaskRunner, name: str) -> StartOutcome fails { TaskError } {
+    if !r.registered.contains(name) { fail .NotFound }
+    if r.running.contains(name) {
+        r.runs_deduped += 1
+        return .DeduplicatedInFlight
+    }
+    if r.shutting_down { fail .ShuttingDown }
+    r.running.push(name.clone())
+    r.runs_started += 1
+    .Started
+}
+
+pub fn TaskRunner.finish_run(mut r: TaskRunner, name: str) {
+    let next: Vec<str> = []
+    for item in r.running {
+        if item != name { next.push(item.clone()) }
+    }
+    r.running = next
+}
+
+pub fn TaskRunner.begin_shutdown(mut r: TaskRunner) {
+    r.shutting_down = true
+}
+
+pub fn TaskRunner.can_exit(r: TaskRunner) -> bool {
+    r.shutting_down && r.running.is_empty()
+}
+
+/// Standard 5-field cron expression (`minute hour dom month dow`) with `*`, `*/step`, `a-b`, `a,b`.
+@derive(Eq, Show)
+pub struct CronField {
+    pub allowed: Vec<u8>
+}
+
+pub fn CronField.matches(f: CronField, v: u8) -> bool {
+    f.allowed.contains(v)
+}
+
+fn parse_cron_field(spec: str, min_v: u8, max_v: u8) -> CronField fails { TaskError } {
+    let allowed: Vec<u8> = []
+    for part in spec.split(",") {
+        let p = part.trim()
+        if p.is_empty() { fail .InvalidCron }
+        let step: u8 = 1u8
+        let range_str = p.clone()
+        let slash = try { p.find("/")? } catch { _ => p.len() }
+        if slash < p.len() {
+            let rv: view str = p[0..slash]
+            let sv: view str = p[(slash + 1)..p.len()]
+            range_str = "$rv"
+            let st = try { std.num.parse_u64("$sv")? } catch { _ => fail .InvalidCron }
+            if st == 0 || st > 60 { fail .InvalidCron }
+            step = st.to_u8()
+        }
+        let lo: u8 = min_v
+        let hi: u8 = max_v
+        if range_str != "*" {
+            let dash = try { range_str.find("-")? } catch { _ => range_str.len() }
+            if dash < range_str.len() {
+                let lv: view str = range_str[0..dash]
+                let hv: view str = range_str[(dash + 1)..range_str.len()]
+                let l_num = try { std.num.parse_u64("$lv")? } catch { _ => fail .InvalidCron }
+                let h_num = try { std.num.parse_u64("$hv")? } catch { _ => fail .InvalidCron }
+                if l_num < min_v.to_u64() || h_num > max_v.to_u64() || l_num > h_num { fail .InvalidCron }
+                lo = l_num.to_u8()
+                hi = h_num.to_u8()
+            } else {
+                let single = try { std.num.parse_u64(range_str)? } catch { _ => fail .InvalidCron }
+                if single < min_v.to_u64() || single > max_v.to_u64() { fail .InvalidCron }
+                lo = single.to_u8()
+                hi = single.to_u8()
+            }
+        }
+        let cur: u64 = lo.to_u64()
+        while cur <= hi.to_u64() {
+            let b = cur.to_u8()
+            if !allowed.contains(b) { allowed.push(b) }
+            cur += step.to_u64()
+        }
+    }
+    if allowed.is_empty() { fail .InvalidCron }
+    CronField { allowed }
+}
+
+@derive(Eq, Show)
+pub struct CronExpr {
+    pub minute: CronField
+    pub hour: CronField
+    pub dom: CronField
+    pub month: CronField
+    pub dow: CronField
+}
+
+pub fn CronExpr.parse(expr: str) -> CronExpr fails { TaskError } {
+    let parts = expr.trim().split(" ")
+    let toks: Vec<str> = []
+    for p in parts {
+        if !p.is_empty() { toks.push(p.clone()) }
+    }
+    if toks.len() != 5 { fail .InvalidCron }
+    CronExpr {
+        minute: parse_cron_field(toks[0], 0u8, 59u8)?
+        hour: parse_cron_field(toks[1], 0u8, 23u8)?
+        dom: parse_cron_field(toks[2], 1u8, 31u8)?
+        month: parse_cron_field(toks[3], 1u8, 12u8)?
+        dow: parse_cron_field(toks[4], 0u8, 6u8)?
+    }
+}
+
+pub fn CronExpr.matches(c: CronExpr, minute: u8, hour: u8, dom: u8, month: u8, dow: u8) -> bool {
+    c.minute.matches(minute)
+        && c.hour.matches(hour)
+        && c.dom.matches(dom)
+        && c.month.matches(month)
+        && c.dow.matches(dow)
+}

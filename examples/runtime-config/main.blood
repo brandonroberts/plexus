@@ -1,11 +1,11 @@
 namespace example.runtime_config
 
-/// Demonstrates layered `nitrox.toml` + `.env` + `NITROX_*` env expansion with `std.Redacted<str>`.
+/// Demonstrates layered `plexus.toml` + `.env` + `PLEXUS_*` env expansion with `std.Redacted<str>`.
 pub fn format_safe_config(dir: str) -> str
     needs { std.sys.Fs, std.sys.Env }
-    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+    fails { std.sys.IoError, std.Malformed, plexus.config.ConfigError }
 {
-    let cfg = nitrox.config.load_config(dir, false, .None)?
+    let cfg = plexus.config.load_config(dir, false, .None)?
     let lines: Vec<str> = []
     for entry in cfg.runtime_config {
         lines.push("${entry.key}=${entry.display_safe()}")
@@ -14,7 +14,7 @@ pub fn format_safe_config(dir: str) -> str
 }
 
 pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed, nitrox.config.ConfigError }
+    fails { std.sys.IoError, std.Malformed, plexus.config.ConfigError }
 {
     let safe = format_safe_config("examples/runtime-config")?
     std.sys.Stdio.write_out("Safe log view: $safe\n")?
@@ -23,21 +23,21 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
 test "runtime-config redacts secrets while allowing explicit expose()" {
     provide { std.sys.MemFs, std.sys.Env.Empty } {
         std.sys.Fs.make_dir_all("/rc")?
-        std.sys.write_text("/rc/.env", "NITROX_STRIPE_SECRET_KEY=sk_live_999\n")?
+        std.sys.write_text("/rc/.env", "PLEXUS_STRIPE_SECRET_KEY=sk_live_999\n")?
         std.sys.write_text(
-            "/rc/nitrox.toml",
+            "/rc/plexus.toml",
             """
             name = "rc-demo"
             [runtime_config]
-            publicSiteName = "Nitrox Store"
+            publicSiteName = "Plexus Store"
             [runtime_config.secrets]
             stripeSecretKey = "sk_test_default"
             """
         )?
 
         let safe = format_safe_config("/rc")?
-        assert safe == "publicSiteName=Nitrox Store stripeSecretKey=[REDACTED]"
-        let cfg = nitrox.config.load_config("/rc", false, .None)?
+        assert safe == "publicSiteName=Plexus Store stripeSecretKey=[REDACTED]"
+        let cfg = plexus.config.load_config("/rc", false, .None)?
         assert cfg.runtime_config[1].expose() == "sk_live_999"
     }
 }

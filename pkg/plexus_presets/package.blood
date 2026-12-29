@@ -1,0 +1,10 @@
+Package {
+    name: "plexus_presets"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+        Dep { name: "plexus_codegen", caps: [.Fs] },
+        Dep { name: "plexus_runtime", caps: [.Net, .Clock, .Random, .Fs] },
+    ]
+    caps: [.Fs, .Net, .Process, .Clock, .Random]
+    test_caps: [.Fs, .Net, .Process, .Clock, .Random]
+}

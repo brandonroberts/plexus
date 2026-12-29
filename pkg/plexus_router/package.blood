@@ -1,0 +1,8 @@
+Package {
+    name: "plexus_router"
+    deps: [
+        Dep { name: "plexus_types", caps: [] },
+    ]
+    caps: []
+    test_caps: []
+}
