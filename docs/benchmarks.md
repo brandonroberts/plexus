@@ -1,23 +1,27 @@
 # Plexus Benchmarks & Verification Report
 
-Measured head-to-head on **Linux `x86_64`** (4-vCPU Intel Xeon Platinum 8581C, Ubuntu 24.04, Clang 18.1.3, LLD 18.1.3, Blood `v0.0.23`) comparing **Plexus** (`plexus-server` compiled with `std.sys.Poll` `epoll`/`kqueue` non-blocking HTTP/1.1 Keep-Alive + multi-core `SO_REUSEPORT`) directly against **Nitro `v3.0.26122300`** (`rolldown 1.6.0`, `node-server`, Node.js `v22.23.5`) running identical routes (`/api/health`, `/api/users/[id]`, `/api/docs/[...slug]` + `/api/**` CORS rules).
+Measured head-to-head on **Linux `x86_64`** (4-vCPU Intel Xeon Platinum 8581C, Ubuntu 24.04, Clang 18.1.3, LLD 18.1.3, Blood `v0.0.23`) comparing **Plexus** (`plexus-server` compiled with `std.sys.Poll` `epoll`/`kqueue` non-blocking HTTP/1.1 Keep-Alive + multi-core `SO_REUSEPORT`) directly against the **latest stable npm releases of Nitro**:
+- **`nitro@3.0.26123000`** (`latest` Nitro v3, `rolldown 1.6.0`, `node-server`, Node.js `v22.23.5`)
+- **`nitropack@2.14.0`** (`latest` Nitro v2, `node-server`, Node.js `v22.23.5`)
 
-## Head-to-Head: Plexus vs Nitro `v3.0.26122300` (Same Machine)
+All servers ran identical routes (`/api/health`, `/api/users/[id]`, `/api/docs/[...slug]` + `/api/**` CORS rules).
 
-Parallel load tests used Node.js `worker_threads` with persistent HTTP/1.1 Keep-Alive pools (`http.Agent({ keepAlive: true })`) on `/api/users/42`.
+## Head-to-Head: Plexus vs `nitro@3.0.26123000` vs `nitropack@2.14.0`
 
-| Metric | Plexus (1-core `epoll`) | Plexus (4-core `SO_REUSEPORT`) | Nitro `v3.0.26122300` (Node 22) | Plexus Advantage |
-|---|---:|---:|---:|---|
-| **Deployable footprint** | **483 KiB** ELF | **483 KiB** ELF | **122 KiB** JS + **120 MiB** Node binary | **~250× smaller** self-contained binary |
-| **Cold start to first HTTP 200** (5-run avg) | **6.69 ms** | **5.16 ms** | **86.24 ms** | **16.7× faster** cold boot |
-| **Idle Memory (`VmRSS`)** | **1.26 MiB** | **1.52 MiB** | **39.48 MiB** | **~31× lower** idle RSS |
-| **Loaded Memory (`VmRSS`, 40k reqs @ 64c)** | **1.91 MiB** | **2.17 MiB** | **51.73 MiB** | **~27× lower** loaded RSS |
-| **1 conn Keep-Alive (in-process, 2k reqs, `/api/health`)** | **7,685 req/s** (`95.6 µs` p50) | **14,413 req/s** (`59.6 µs` p50 · `153 µs` p99) | **6,453 req/s** (`113.5 µs` p50 · `658 µs` p99) | **2.23× higher** req/s · **4.3× lower** p99 |
-| **1 conn Keep-Alive (worker, 2k reqs, `/api/users/42`)** | **5,917 req/s** (`96.7 µs` p50 · `523 µs` p99) | **6,263 req/s** (`92.6 µs` p50 · `479 µs` p99) | **3,722 req/s** (`152.2 µs` p50 · `850 µs` p99) | **1.68× higher** req/s · **~44% lower** p99 |
-| **16 conns Keep-Alive (20k reqs, 2 workers)** | **25,350 req/s** (`411 µs` p50 · `3.34 ms` p99) | **25,388 req/s** (`397 µs` p50 · `3.51 ms` p99) | **20,277 req/s** (`507 µs` p50 · `4.10 ms` p99) | **1.25× higher** req/s · **~22% lower** p50 |
-| **64 conns Keep-Alive (40k reqs, 4 workers)** | **36,763 req/s** (`990 µs` p50 · `7.69 ms` p99) | **32,751 req/s** (`950 µs` p50 · `10.95 ms` p99) | **28,518 req/s** (`1,596 µs` p50 · `8.30 ms` p99) | **1.29× higher** req/s · **~40% lower** p50 |
+Sequential tests used a single persistent HTTP/1.1 Keep-Alive connection (2,000 reqs); concurrent tests used Node.js `worker_threads` with persistent `http.Agent({ keepAlive: true })` pools on `/api/users/42`.
 
-> Note: On a 4-vCPU VM shared between the server and a 4-worker load generator, 1-core `epoll` leaves 3 cores for the client and reaches **36,763 req/s** (`1.91 MiB` RSS); `PLEXUS_WORKERS` defaults to `std.tasks.Tasks.width()` with `SO_REUSEPORT` when binding a fixed port (`PORT > 0`) for dedicated multi-core production hosts.
+| Metric | Plexus (1-core `epoll`) | Plexus (4-core `SO_REUSEPORT`) | `nitro@3.0.26123000` (v3 latest) | `nitropack@2.14.0` (v2 latest) | Plexus vs v3 / v2 |
+|---|---:|---:|---:|---:|---|
+| **Server artifact size** | **483 KiB** ELF | **483 KiB** ELF | **123 KiB** JS (`34.1 KiB` gz) + **120 MiB** Node | **163 KiB** JS (`40.8 KiB` gz) + **120 MiB** Node | **~250× smaller** self-contained |
+| **Cold start to first HTTP 200** (5-run avg) | **8.37 ms** | **5.36 ms** | **80.56 ms** | **87.08 ms** | **15.0×** / **16.2×** faster |
+| **Idle Memory (`VmRSS`)** | **1.26 MiB** | **1.56 MiB** | **40.84 MiB** | **41.16 MiB** | **32×** / **33×** lower |
+| **Loaded Memory (`VmRSS`, 40k reqs @ 64c)** | **1.93 MiB** | **2.18 MiB** | **51.15 MiB** | **105.57 MiB** | **26.5×** / **54.7×** lower |
+| **1 conn Keep-Alive (2k reqs, `/api/health`)** | **7,269 req/s** (`92.7 µs` p50) | **13,223 req/s** (`63.3 µs` p50 · `232 µs` p99) | **6,655 req/s** (`105.6 µs` p50 · `656 µs` p99) | **5,115 req/s** (`130.3 µs` p50 · `897 µs` p99) | **1.99×** / **2.59×** req/s |
+| **1 conn Keep-Alive (2k reqs, `/api/users/42`)** | **8,591 req/s** (`81.8 µs` p50) | **12,299 req/s** (`64.1 µs` p50 · `344 µs` p99) | **7,476 req/s** (`96.8 µs` p50 · `586 µs` p99) | **6,016 req/s** (`108.1 µs` p50 · `656 µs` p99) | **1.65×** / **2.04×** req/s |
+| **16 conns Keep-Alive (20k reqs, 2 workers)** | **24,370 req/s** (`370 µs` p50 · `4.29 ms` p99) | **25,449 req/s** (`410 µs` p50 · `3.49 ms` p99) | **20,675 req/s** (`528 µs` p50 · `3.55 ms` p99) | **17,011 req/s** (`592 µs` p50 · `4.56 ms` p99) | **1.23×** / **1.50×** req/s |
+| **64 conns Keep-Alive (40k reqs, 4 workers)** | **39,627 req/s** (`975 µs` p50 · `7.27 ms` p99) | **33,785 req/s** (`940 µs` p50 · `10.64 ms` p99) | **27,123 req/s** (`1,765 µs` p50 · `8.41 ms` p99) | **21,362 req/s** (`2,223 µs` p50 · `9.82 ms` p99) | **1.46×** / **1.86×** req/s |
+
+> Note: On a 4-vCPU VM shared between the server and a 4-worker load generator, 1-core `epoll` leaves 3 cores for the client and reaches **39,627 req/s** (`1.93 MiB` RSS); `PLEXUS_WORKERS` defaults to `std.tasks.Tasks.width()` with `SO_REUSEPORT` when binding a fixed port (`PORT > 0`) for dedicated multi-core production hosts.
 
 ## CLI, WASM Edge & Build Toolchain Metrics
 
